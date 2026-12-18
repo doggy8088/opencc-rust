@@ -43,6 +43,9 @@ def validate_source_cn(config):
     char = config['char']
     if len(char) != 1:
         raise ValueError(f'Source patch needs exactly one character: {char}')
+    ending = config.get('protect_previous_ending')
+    if ending is not None and (len(ending) != 1 or ending == char):
+        raise ValueError(f'Expected one distinct preceding character before {char}')
     for tail in config['guard_tails']:
         if len(tail) != 1:
             raise ValueError(f'Guard tail must be one character: {tail}')
@@ -75,6 +78,18 @@ def source_cn_patch(config, constants):
     s2t.update(upstream)
     variants = dict(entries(constants['TWVariants']))
     patch = {}
+    # Keep the full preceding word on the next pass (選手表明, 本傑明).
+    # Do not consume 了 here: 本傑明了解 needs the following 了解 intact.
+    ending = config.get('protect_previous_ending')
+    if ending:
+        collision = ending + char
+        if collision not in upstream or upstream[collision].endswith(char):
+            raise ValueError(f'Expected an upstream boundary collision: {collision}')
+        for value in upstream.values():
+            if len(value) > 1 and value.endswith(ending):
+                for form in (value, replace(value, variants)):
+                    if form not in upstream:
+                        patch[form] = form
     # Upstream verb keys such as 府干/被干 swallow the 干 of 干擾/干預/干涉.
     # Only reviewed adverb/function-word prefixes are guarded: after a noun
     # (餅干, 骨干) the tail may start another word, e.g. 餅乾預計.
@@ -95,8 +110,9 @@ def source_cn_patch(config, constants):
                 if form not in upstream:
                     patch.setdefault(form, form)
     convert = {**s2t, **patch}
+    index = index_rules(convert)
     for key, value in patch.items():
-        if replace(key, convert) != value or replace(value, convert) != value:
+        if apply_index(key, index) != value or apply_index(value, index) != value:
             raise ValueError(f'Source patch is not stable: {key} -> {value}')
     return patch
 
@@ -111,17 +127,25 @@ def entries(text):
             yield tuple(pair)
 
 
+def index_rules(rules):
+    by_first = {}
+    for key in sorted(rules, key=len, reverse=True):
+        by_first.setdefault(key[0], []).append((key, rules[key]))
+    return by_first
+
+
 def replace(text, rules):
+    return apply_index(text, index_rules(rules))
+
+
+def apply_index(text, by_first):
     # Longest prefix, one pass: replacements are never recursively processed.
     result = []
     i = 0
-    by_first = {}
-    for key in sorted(rules, key=len, reverse=True):
-        by_first.setdefault(key[0], []).append(key)
     while i < len(text):
-        for key in by_first.get(text[i], []):
+        for key, target in by_first.get(text[i], []):
             if text.startswith(key, i):
-                result.append(rules[key])
+                result.append(target)
                 i += len(key)
                 break
         else:

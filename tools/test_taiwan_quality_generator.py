@@ -3,7 +3,7 @@ import copy
 import json
 import unittest
 from pathlib import Path
-from generate_taiwan_quality import validate_rules
+from generate_taiwan_quality import source_cn_patch, validate_rules
 
 
 class PolicyValidationTests(unittest.TestCase):
@@ -56,6 +56,16 @@ class PolicyValidationTests(unittest.TestCase):
         rules['source_cn_groups'][0]['phrases'].append(['血壓', '血壓'])
         with self.assertRaisesRegex(ValueError, 'explicit context'):
             validate_rules(rules)
+
+    def test_previous_word_guard_preserves_the_next_word(self):
+        group = dict(char='了', guard_prefixes=[], guard_tails=[], phrases=[],
+                     protect_previous_ending='明')
+        constants = dict(STCharacters='', TWVariants='',
+                         STPhrases='明了 明瞭|发明 發明|本杰明 本傑明|了解 瞭解')
+        self.assertEqual(source_cn_patch(group, constants), {'發明': '發明', '本傑明': '本傑明'})
+        group['protect_previous_ending'] = '白'
+        with self.assertRaisesRegex(ValueError, 'boundary collision'):
+            source_cn_patch(group, constants)
 
     def test_source_guard_prefix_cannot_contain_the_character(self):
         self.rules['source_cn']['guard_prefixes'].append('干')

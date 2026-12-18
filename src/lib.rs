@@ -734,6 +734,32 @@ mod tests {
     }
 
     #[test]
+    fn le_and_liao_are_stable_in_upstream_phrases_and_after_ming() {
+        for locale in ["tw", "tw2", "twp"] {
+            let c = converter("cn", locale).unwrap();
+            for line in dict_data::ST_PHRASES.lines() {
+                let (source, target) = line.split_once(' ').unwrap();
+                if source.contains(['了', '瞭']) || target.contains(['了', '瞭']) {
+                    let output = c.convert(source);
+                    let markers = |s: &str| {
+                        s.chars()
+                            .filter(|ch| matches!(ch, '了' | '瞭'))
+                            .collect::<String>()
+                    };
+                    assert_eq!(markers(&output), markers(target), "{locale}: {source}");
+                    assert_eq!(c.convert(&output), output, "{locale}: {source}");
+                }
+                if source.ends_with('明') {
+                    let expected = format!("{}了", c.convert(source));
+                    let input = format!("{source}了");
+                    assert_eq!(c.convert(&input), expected, "{locale}: {input}");
+                    assert_eq!(c.convert(&expected), expected, "{locale}: {expected}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cn_source_patch_keeps_gan_for_every_target_locale() {
         for locale in ["tw", "tw2", "twp", "hk"] {
             let c = converter("cn", locale).unwrap();
