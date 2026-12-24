@@ -36,6 +36,23 @@ def validate_rules(rules):
     validate_source_cn(rules['source_cn'])
     for group in rules.get('source_cn_groups', []):
         validate_source_cn(group)
+    validate_boundaries(rules.get('source_cn_boundaries', []))
+
+
+def validate_boundaries(groups):
+    """Word-boundary entries: whole phrases, one reviewed target each, nothing generic."""
+    seen = set()
+    for group in groups:
+        if not group['note'].strip():
+            raise ValueError('Boundary group needs a note')
+        for key, value in group['phrases']:
+            if len(key) < 2:
+                raise ValueError(f'Boundary phrase needs context: {key}')
+            if len(key) != len(value):
+                raise ValueError(f'Boundary phrase must convert character by character: {key}')
+            if key in seen:
+                raise ValueError(f'Duplicate boundary phrase: {key}')
+            seen.add(key)
 
 
 def validate_source_cn(config):
@@ -114,6 +131,59 @@ def source_cn_patch(config, constants):
     for key, value in patch.items():
         if apply_index(key, index) != value or apply_index(value, index) != value:
             raise ValueError(f'Source patch is not stable: {key} -> {value}')
+    return patch
+
+
+def boundary_patch(rules, constants, cn_patch):
+    """Fix words that a shorter upstream key steals across a word boundary.
+
+    Upstream has two-character keys such as 是只 (是隻) and 被发 (被髮). Longest
+    match applies them inside 不是只有 and 被发明 too. Each group lists reviewed
+    phrases, which override those keys or give them more context.
+
+    The output of one conversion is often converted again. So every Traditional
+    target of an upstream phrase that would change on the next pass also gets an
+    identity entry (托爾斯泰, 游擊隊, 萬里). Only targets with a character that
+    Simplified text never uses are added, so Simplified input is not affected.
+    """
+    first = lambda value: value.split(' ')[0]
+    upstream = {key: first(value) for key, value in entries(constants['STPhrases'])}
+    base = {key: first(value) for key, value in entries(constants['STCharacters'])}
+    base.update(upstream)
+    tw = dict(entries(constants['TWVariants']))
+    # The spellings each target locale can output; tw2 also writes 臺 as 台.
+    locales = [{}, tw, {**tw, '臺': '台'}, dict(entries(constants['HKVariants']))]
+    reverse = {key: value.split(' ') for key, value in entries(constants['TSCharacters'])}
+    simplified = {char for values in reverse.values() for char in values}
+    traditional_only = {key for key, values in reverse.items()
+                        if key not in values and key not in simplified}
+    patch = {}
+    before = index_rules({**base, **cn_patch})
+    for group in rules.get('source_cn_boundaries', []):
+        for key, value in group['phrases']:
+            if cn_patch.get(key, value) != value:
+                raise ValueError(f'Conflicting source patches for {key}: {cn_patch[key]} / {value}')
+            patch[key] = value
+    index = index_rules({**base, **cn_patch, **patch})
+    for key, value in patch.items():
+        without = {k: v for k, v in patch.items() if k != key and k in key}
+        if apply_index(key, before) == value and not any(k in key for k in without):
+            raise ValueError(f'Boundary phrase changes nothing: {key}')
+    excluded = set(rules.get('source_cn_unstable_targets', []))
+    targets = list(upstream.items()) + list(cn_patch.items()) + list(patch.items())
+    for key, value in targets:
+        for variants in locales:
+            form = replace(value, variants)
+            if (form == key or form in excluded or form in upstream or form in cn_patch
+                    or form in patch or not traditional_only.intersection(form)):
+                continue
+            # Stable means the locale prints the same text again.
+            if replace(apply_index(form, index), variants) != form:
+                patch[form] = form if variants in (locales[0], tw) else value
+    index = index_rules({**base, **cn_patch, **patch})
+    for key, value in patch.items():
+        if apply_index(key, index) != value or apply_index(value, index) != value:
+            raise ValueError(f'Boundary patch is not stable: {key} -> {value}')
     return patch
 
 
@@ -196,6 +266,7 @@ def main():
             if key in cn_patch and cn_patch[key] != value:
                 raise ValueError(f'Conflicting source patches for {key}: {cn_patch[key]} / {value}')
             cn_patch[key] = value
+    cn_patch.update(boundary_patch(rules, constants, cn_patch))
     patches = {'cn': '\n'.join(k + '\t' + v for k, v in sorted(cn_patch.items())) + '\n'}
     audit = {}
     disabled = {}

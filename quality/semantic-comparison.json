@@ -2,7 +2,7 @@
   "scope": "Constructed contrastive tests only; not a population accuracy estimate.",
   "case_count": 180,
   "guarded_word_count": 17,
-  "explicit_whitelist_pairs": 160,
+  "explicit_whitelist_pairs": 196,
   "locales": {
     "tw2": {
       "by_kind": {

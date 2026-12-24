@@ -3,7 +3,7 @@ import copy
 import json
 import unittest
 from pathlib import Path
-from generate_taiwan_quality import source_cn_patch, validate_rules
+from generate_taiwan_quality import boundary_patch, source_cn_patch, validate_rules
 
 
 class PolicyValidationTests(unittest.TestCase):
@@ -66,6 +66,43 @@ class PolicyValidationTests(unittest.TestCase):
         group['protect_previous_ending'] = '白'
         with self.assertRaisesRegex(ValueError, 'boundary collision'):
             source_cn_patch(group, constants)
+
+    BOUNDARY_CONSTANTS = dict(
+        STCharacters='只 隻|个 個|发 發|头 頭|托 託|尔 爾',
+        STPhrases='是只 是隻|头发 頭髮|托尔 托爾|一 一',
+        TWVariants='', HKVariants='', TSCharacters='隻 只|個 个|發 发|髮 发|頭 头|託 托|爾 尔')
+
+    def boundary(self, phrases, unstable=()):
+        rules = dict(source_cn_boundaries=[dict(note='test', phrases=phrases)],
+                     source_cn_unstable_targets=list(unstable))
+        return boundary_patch(rules, self.BOUNDARY_CONSTANTS, {})
+
+    def test_boundary_phrase_overrides_a_shorter_upstream_key(self):
+        patch = self.boundary([['是只有', '是只有']])
+        self.assertEqual(patch['是只有'], '是只有')
+
+    def test_traditional_targets_survive_a_second_conversion(self):
+        # 托爾 would become 託爾 on the next pass; 頭髮 is already stable.
+        self.assertEqual(self.boundary([]), {'托爾': '托爾'})
+        self.assertEqual(self.boundary([], ['托爾']), {})
+
+    def test_boundary_phrase_that_changes_nothing_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'changes nothing'):
+            self.boundary([['头发', '頭髮']])
+
+    def test_unstable_boundary_phrase_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'not stable'):
+            self.boundary([['一个', '一头']])
+
+    def test_boundary_phrases_are_validated(self):
+        for phrases, message in ((['只', '只'], 'needs context'),
+                                 (['是只有', '是只'], 'character by character'),
+                                 (['是只', '是只'], 'Duplicate boundary phrase')):
+            with self.subTest(phrases=phrases):
+                rules = copy.deepcopy(self.rules)
+                rules['source_cn_boundaries'].append(dict(note='test', phrases=[phrases]))
+                with self.assertRaisesRegex(ValueError, message):
+                    validate_rules(rules)
 
     def test_source_guard_prefix_cannot_contain_the_character(self):
         self.rules['source_cn']['guard_prefixes'].append('干')
