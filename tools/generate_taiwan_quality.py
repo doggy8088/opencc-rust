@@ -170,8 +170,9 @@ def boundary_patch(rules, constants, cn_patch):
         if apply_index(key, before) == value and not any(k in key for k in without):
             raise ValueError(f'Boundary phrase changes nothing: {key}')
     excluded = set(rules.get('source_cn_unstable_targets', []))
-    targets = list(upstream.items()) + list(cn_patch.items()) + list(patch.items())
-    for key, value in targets:
+    # An upstream target that a patch replaced (戰略伙伴, now 戰略夥伴) is not protected.
+    targets = {**upstream, **cn_patch, **patch}
+    for key, value in targets.items():
         for variants in locales:
             form = replace(value, variants)
             if (form == key or form in excluded or form in upstream or form in cn_patch

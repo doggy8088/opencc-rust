@@ -86,6 +86,10 @@ class PolicyValidationTests(unittest.TestCase):
         self.assertEqual(self.boundary([]), {'托爾': '托爾'})
         self.assertEqual(self.boundary([], ['托爾']), {})
 
+    def test_replaced_upstream_target_is_not_protected(self):
+        # Upstream says 托爾; the reviewed phrase replaces it with 託爾.
+        self.assertEqual(self.boundary([['托尔', '託爾']]), {'托尔': '託爾'})
+
     def test_boundary_phrase_that_changes_nothing_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'changes nothing'):
             self.boundary([['头发', '頭髮']])
