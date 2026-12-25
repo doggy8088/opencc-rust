@@ -109,6 +109,7 @@ def validate_boundaries(groups):
         for crossing in group.get('crossings', []):
             for head in crossing['heads']:
                 for tail in crossing['tails']:
+                    # "*几" stands for every two-character upstream word that ends in 几.
                     if len(head) < 2 or len(tail) < 2 or head[-1] != tail[0]:
                         raise ValueError(f'Crossing words must share one character: {head} / {tail}')
                 for word in crossing.get('except', []):
@@ -219,7 +220,14 @@ def boundary_patch(rules, constants, cn_patch):
     simplified = {char for values in reverse.values() for char in values}
     traditional_only = {key for key, values in reverse.items()
                         if key not in values and key not in simplified}
-    patch = {}
+    # TSCharacters has no entry for these (抬 -> 擡); Simplified text never uses them.
+    traditional_only |= set('伕幷揹擡暱牴醯')
+    patch = dict(rules.get('source_cn_characters', []))
+    targets = set(''.join(base.values()))
+    known = [key for key, value in patch.items()
+             if len(key) != 1 or len(value) != 1 or key in base or key in targets or value in base or value in patch]
+    if known:
+        raise ValueError(f'Character already has a mapping or its target is not final: {known}')
     before = index_rules({**base, **cn_patch})
     for group in rules.get('source_cn_boundaries', []):
         for key, value in group['phrases']:
@@ -227,7 +235,7 @@ def boundary_patch(rules, constants, cn_patch):
                 raise ValueError(f'Conflicting source patches for {key}: {cn_patch[key]} / {value}')
             patch[key] = value
     index = index_rules({**base, **cn_patch, **patch})
-    crossed = crossing_phrases(rules, index)
+    crossed = crossing_phrases(rules, index, upstream)
     # 电表示数 is needed only because the crossing 电表 / 表示 would cut it.
     unused = [key for key, value in patch.items() if apply_index(key, before) == value
               and not any(k != key and k in key for k in {**patch, **crossed})]
@@ -236,6 +244,8 @@ def boundary_patch(rules, constants, cn_patch):
     for key, value in crossed.items():
         if key not in upstream and key not in cn_patch:
             patch.setdefault(key, value)
+    # Traditional forms must also survive the crossings (上游行業 against 上游行).
+    index = index_rules({**base, **cn_patch, **patch})
     excluded = set(rules.get('source_cn_unstable_targets', []))
     # An upstream target that a patch replaced (戰略伙伴, now 戰略夥伴) is not protected.
     targets = {**upstream, **cn_patch, **patch}
@@ -255,26 +265,39 @@ def boundary_patch(rules, constants, cn_patch):
     return patch
 
 
-def crossing_phrases(rules, index):
+def crossing_phrases(rules, index, upstream):
     """Combine words that overlap in one character: 看表 and 表演 give 看表演.
 
     The shared character belongs to the second word, so 看 and 表演 are converted
     separately. Combinations that already come out right are left out. Words in
     `except` start right after the first word instead: 手表 and 现在, not 表现.
+
+    The head *几 means every two-character upstream word that ends in 几, so none of
+    them can swallow the 几 of 几乎. Heads in `whole` are never cut: 茶几 stays one
+    word in 茶几只有一张.
     """
+    def expand(head, whole):
+        if head[0] != '*':
+            return [head]
+        return sorted(key for key in upstream
+                      if len(key) == 2 and key[1] == head[1] and key not in whole)
+
     phrases = {}
     for group in rules.get('source_cn_boundaries', []):
         for crossing in group.get('crossings', []):
-            for head in crossing['heads']:
-                for tail in crossing['tails']:
-                    target = apply_index(tail, index)
-                    if apply_index(head, index)[-1] == target[0]:
-                        raise ValueError(f'Crossing words do not conflict: {head} / {tail}')
-                    key, value = head[:-1] + tail, apply_index(head[:-1], index) + target
-                    if apply_index(key, index) != value:
-                        phrases[key] = value
-                for word in crossing.get('except', []):
-                    phrases[head + word] = apply_index(head, index) + apply_index(word, index)
+            for pattern in crossing['heads']:
+                for head in expand(pattern, crossing.get('whole', [])):
+                    crossed = False
+                    for tail in crossing['tails']:
+                        target = apply_index(tail, index)
+                        if pattern == head and apply_index(head, index)[-1] == target[0]:
+                            raise ValueError(f'Crossing words do not conflict: {head} / {tail}')
+                        key, value = head[:-1] + tail, apply_index(head[:-1], index) + target
+                        if apply_index(key, index) != value:
+                            phrases[key] = value
+                            crossed = True
+                    for word in crossing.get('except', []) if crossed else []:
+                        phrases[head + word] = apply_index(head, index) + apply_index(word, index)
     return phrases
 
 
@@ -375,6 +398,85 @@ def apply_context(text, canonical, extra):
     return replace(text, {**relevant, **extra})
 
 
+# Every route a shared case can name. The fixture has one row per route, so a port
+# converts each row with its own locale and cannot skip one by accident.
+ROUTES = ('t', 'tw', 'hk', 'tw2', 'twp')
+
+# Simplified characters that upstream left in a Traditional phrase by mistake
+# (出戏 -> 出戏). Every other character in those phrases is used in both scripts.
+UPSTREAM_SLIPS = set('戏马剧丝荚软焕')
+
+
+def leftover_characters(constants):
+    """Per route, the Simplified characters that correct output never contains."""
+    changed = {key for key, value in entries(constants['STCharacters'])
+               if value.split(' ')[0] != key}
+    shared = {char for _, value in entries(constants['STPhrases'])
+              for char in value.split(' ')[0]} - UPSTREAM_SLIPS
+    # 羣 is written 群 in Taiwan, and 戶 is written 户 in Hong Kong.
+    spelled = {name: {char for _, value in entries(constants[name]) for char in value}
+               for name in ('TWVariants', 'HKVariants')}
+    leftovers = {route: changed - shared for route in ROUTES}
+    for route in ('tw', 'tw2', 'twp'):
+        leftovers[route] -= spelled['TWVariants']
+    leftovers['hk'] -= spelled['HKVariants']
+    return leftovers
+
+
+def check_dictionaries(dictionaries, leftovers):
+    """No entry on a route to Traditional text may print a Simplified character.
+
+    Conversion copies dictionary targets, and every Simplified character has an entry
+    of its own. So once no target holds one, no input can leave one in the output.
+    """
+    for name, routes, dictionary in dictionaries:
+        wrong = set.intersection(*(leftovers[route] for route in routes))
+        bad = [f'{key} -> {value}' for key, value in dictionary.items() if wrong.intersection(value)]
+        if bad:
+            raise ValueError(f'Simplified characters in {name}: {bad}')
+
+
+def expand_cases(cases, semantic, gaps, leftovers):
+    """Return one (route, source, expected) row per route, grouped by route.
+
+    `both` means tw2 and twp. Other scopes list their routes: t,tw,hk. Every source
+    needs an expected value on every route; a missing one must be listed in `gaps`
+    with a reason, and a gap that has been filled must be removed.
+    """
+    rows = []
+    for line in cases.splitlines():
+        scope, source, expected = line.split('\t')
+        rows.append((('tw2', 'twp') if scope == 'both' else scope.split(','), source, expected))
+    for case in semantic:
+        rows.append((('tw2',), case['source'], case['expected']))
+        rows.append((('twp',), case['source'], case.get('expected_twp', case['expected'])))
+    table = {}
+    for routes, source, expected in rows:
+        for route in routes:
+            if route not in ROUTES:
+                raise ValueError(f'Unknown route in quality case: {route}: {source}')
+            if table.setdefault((route, source), expected) != expected:
+                raise ValueError(f'Conflicting quality cases for {route}: {source}')
+            left = leftovers[route].intersection(expected)
+            if left:
+                raise ValueError(f'Simplified {"".join(sorted(left))} left in {route}: {expected}')
+    listed = set()
+    for line in gaps.splitlines():
+        route, source, reason = line.split('\t')
+        if route not in ROUTES or not reason.strip() or (route, source) in listed:
+            raise ValueError(f'Coverage gap needs one route and a reason: {line}')
+        listed.add((route, source))
+    wanted = {(route, source) for route in ROUTES for _, source in table}
+    missing = sorted(wanted - set(table) - listed)
+    if missing:
+        raise ValueError(f'Quality cases without an expected value: {missing}')
+    stale = sorted(listed - (wanted - set(table)))
+    if stale:
+        raise ValueError(f'Coverage gaps that are not gaps: {stale}')
+    return [(route, source, expected) for route in ROUTES
+            for (name, source), expected in table.items() if name == route]
+
+
 def entries(text):
     for line in re.split(r'[|\n]', text):
         line = line.strip()
@@ -414,6 +516,8 @@ def apply_index(text, by_first):
 
 def main():
     rules = json.loads((ROOT / 'opencc-rust/quality/taiwan-rules.json').read_text())
+    rare = (ROOT / 'opencc-rust/quality/rare-characters.tsv').read_text()
+    rules['source_cn_characters'] = [line.split('\t') for line in rare.splitlines()]
     validate_rules(rules)
     guarded = {group['source'] for group in rules['guarded']}
     normal = dict(rules['words'])
@@ -458,6 +562,17 @@ def main():
     patches = {'cn': '\n'.join(k + '\t' + v for k, v in sorted(cn_patch.items())) + '\n'}
     audit = {}
     disabled = {}
+    dictionaries = [('cn', ROUTES, {**dict(entries(constants['STCharacters'])),
+                                    **dict(entries(constants['STPhrases'])), **cn_patch})]
+    for source, names in {
+        'hk': ['HKVariantsRev', 'HKVariantsRevPhrases'],
+        'tw': ['TWVariantsRev', 'TWVariantsRevPhrases'],
+        'tw2': ['TWVariantsRev', 'TWPhrasesCustomRev', 'TW2TaiRev'],
+        'twp': ['TWVariantsRev', 'TWVariantsRevPhrases', 'TWPhrasesRev'],
+        'jp': ['JPVariantsRev', 'JPShinjitaiCharacters', 'JPShinjitaiPhrases'],
+    }.items():
+        dictionaries.append((f'{source} source', ROUTES,
+                             dict(e for name in names for e in entries(constants[name]))))
     used_contexts = set()
     for locale, names in {
         'tw2': ['TWVariants', 'TWPhrasesCustom', 'TW2Tai'],
@@ -496,6 +611,7 @@ def main():
         patch.update((key, replace(value, canonical)) for key, value in phrases.items())
         patch.update(contexts)
         used_contexts.update(contexts)
+        dictionaries.append((locale, (locale,), {**base, **patch}))
         patches[locale] = '\n'.join(k + '\t' + v for k, v in sorted(patch.items())) + '\n'
 
     unused = [''.join(words) for group in rules.get('target_contexts', [])
@@ -513,14 +629,14 @@ def main():
         else:
             destination.write_text(text)
 
-    semantic = json.loads((ROOT / 'opencc-rust/quality/semantic-cases.json').read_text())
-    fixtures = (ROOT / 'opencc-rust/quality/cases.tsv').read_text()
-    for case in semantic:
-        if 'expected_twp' in case:
-            fixtures += 'tw2\t' + case['source'] + '\t' + case['expected'] + '\n'
-            fixtures += 'twp\t' + case['source'] + '\t' + case['expected_twp'] + '\n'
-        else:
-            fixtures += 'both\t' + case['source'] + '\t' + case['expected'] + '\n'
+    quality = ROOT / 'opencc-rust/quality'
+    leftovers = leftover_characters(constants)
+    check_dictionaries(dictionaries, leftovers)
+    rows = expand_cases((quality / 'cases.tsv').read_text(),
+                        json.loads((quality / 'semantic-cases.json').read_text()),
+                        (quality / 'coverage-gaps.tsv').read_text(),
+                        leftovers)
+    fixtures = ''.join('\t'.join(row) + '\n' for row in rows)
     for directory in ['opencc-rust/tests', 'opencc-cli/tests', 'opencc-js/test',
                       'opencc-py/tests', 'opencc-swift/Tests/OpenCCSwiftTests',
                       'OpenCC/tests/OpenCC.Tests']:

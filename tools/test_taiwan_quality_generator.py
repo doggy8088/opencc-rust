@@ -3,7 +3,8 @@ import copy
 import json
 import unittest
 from pathlib import Path
-from generate_taiwan_quality import (boundary_patch, source_cn_patch,
+from generate_taiwan_quality import (ROUTES, boundary_patch, check_dictionaries, expand_cases,
+                                      leftover_characters, source_cn_patch,
                                       target_context_patch, validate_target_contexts, validate_rules)
 
 
@@ -149,6 +150,22 @@ class PolicyValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'do not conflict'):
             self.crossing(['单表'], ['表演'])
 
+    def test_wildcard_head_covers_every_two_character_upstream_word(self):
+        # 看表 and 码表 are both upstream words that end in 表; 单表 is not one.
+        self.assertEqual(self.crossing(['*表'], ['表演']), {'看表演': '看表演', '码表演': '碼表演'})
+
+    def test_whole_word_is_never_cut_by_a_wildcard(self):
+        self.assertEqual(self.crossing(['*表'], ['表演'], whole=['看表']), {'码表演': '碼表演'})
+
+    def test_single_character_mapping_needs_a_new_character(self):
+        def characters(pairs):
+            rules = dict(source_cn_boundaries=[], source_cn_characters=pairs)
+            return boundary_patch(rules, self.CROSSING_CONSTANTS, {})
+        self.assertEqual(characters([['岙', '嶴']]), {'岙': '嶴'})
+        for pairs in ([['码', '碼']], [['岙', '码']], [['岙', '嶴嶴']], [['碼', '嶴']], [['岙', '嶴'], ['嶴', '岰']]):
+            with self.subTest(pairs=pairs), self.assertRaisesRegex(ValueError, 'already has a mapping'):
+                characters(pairs)
+
     def test_crossing_words_are_validated(self):
         for heads, tails in ((['看表'], ['演出']), (['表'], ['表演']), (['看表'], ['表'])):
             with self.subTest(heads=heads, tails=tails):
@@ -274,6 +291,57 @@ class PolicyValidationTests(unittest.TestCase):
         self.rules['guarded'][0]['allow'].append(['質量', '品質'])
         with self.assertRaisesRegex(ValueError, 'longer context'):
             validate_rules(self.rules)
+
+
+
+class CoverageTests(unittest.TestCase):
+    NONE = {route: set() for route in ROUTES}
+
+    def expand(self, cases, gaps='', leftovers=None, semantic=()):
+        return expand_cases(cases, semantic, gaps, leftovers or self.NONE)
+
+    def test_scope_expands_to_one_row_per_route_in_a_fixed_order(self):
+        rows = self.expand('both\t里\t裡\nhk,t\t里\t裏\ntw\t里\t裡')
+        self.assertEqual(rows, [('t', '里', '裏'), ('tw', '里', '裡'), ('hk', '里', '裏'),
+                                ('tw2', '里', '裡'), ('twp', '里', '裡')])
+
+    def test_every_source_needs_every_route_or_a_listed_gap(self):
+        cases = 't,tw,hk,tw2\t里\t裡'
+        with self.assertRaisesRegex(ValueError, 'without an expected value'):
+            self.expand(cases)
+        self.assertEqual(len(self.expand(cases, 'twp\t里\t用詞待定')), 4)
+
+    def test_filled_gap_must_be_removed(self):
+        with self.assertRaisesRegex(ValueError, 'not gaps'):
+            self.expand('t,tw,hk,both\t里\t裡'.replace('both', 'tw2,twp'), 'twp\t里\t用詞待定')
+
+    def test_gap_needs_a_reason(self):
+        with self.assertRaisesRegex(ValueError, 'needs one route and a reason'):
+            self.expand('t,tw,hk,tw2\t里\t裡', 'twp\t里\t ')
+
+    def test_unknown_route_and_conflicting_values_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Unknown route'):
+            self.expand('jp\t里\t裡')
+        with self.assertRaisesRegex(ValueError, 'Conflicting quality cases'):
+            self.expand('t,tw,hk,tw2,twp\t里\t裡\ntw\t里\t里')
+
+    def test_expected_value_cannot_hold_a_simplified_character(self):
+        with self.assertRaisesRegex(ValueError, 'Simplified 戏 left in t'):
+            self.expand('t,tw,hk,tw2,twp\t出戏\t出戏', leftovers={route: {'戏'} for route in ROUTES})
+
+    CONSTANTS = dict(STCharacters='戏 戲|发 發|后 後|台 臺', STPhrases='出戏 出戏|皇后 皇后',
+                     HKVariants='', TWVariants='')
+
+    def test_leftovers_exclude_characters_shared_by_both_scripts(self):
+        leftovers = leftover_characters(self.CONSTANTS)
+        self.assertLessEqual({'戏', '发'}, leftovers['t'])
+        self.assertNotIn('后', leftovers['t'])
+
+    def test_dictionary_target_cannot_hold_a_simplified_character(self):
+        leftovers = leftover_characters(self.CONSTANTS)
+        check_dictionaries([('cn', ROUTES, {'出戏': '出戲', '皇后': '皇后'})], leftovers)
+        with self.assertRaisesRegex(ValueError, 'Simplified characters in cn'):
+            check_dictionaries([('cn', ROUTES, {'出戏': '出戏'})], leftovers)
 
 
 if __name__ == '__main__':
