@@ -3,7 +3,8 @@ import copy
 import json
 import unittest
 from pathlib import Path
-from generate_taiwan_quality import boundary_patch, source_cn_patch, validate_rules
+from generate_taiwan_quality import (boundary_patch, source_cn_patch,
+                                      target_context_patch, validate_rules)
 
 
 class PolicyValidationTests(unittest.TestCase):
@@ -105,6 +106,69 @@ class PolicyValidationTests(unittest.TestCase):
             with self.subTest(phrases=phrases):
                 rules = copy.deepcopy(self.rules)
                 rules['source_cn_boundaries'].append(dict(note='test', phrases=[phrases]))
+                with self.assertRaisesRegex(ValueError, message):
+                    validate_rules(rules)
+
+    CONTEXT_RULES = {'界面': '介面', '內存': '記憶體', '通信': '通訊', '信息': '資訊',
+                     '人類': '人類', '類的': '類別的', '麪': '麵'}
+
+    def context(self, *groups, rules=None):
+        rules = rules or self.CONTEXT_RULES
+        spelling = {key: value for key, value in rules.items() if len(key) == 1}
+        return target_context_patch([dict(note='test', **group) for group in groups],
+                                    rules, spelling, 'tw2', {})
+
+    def test_target_boundary_stops_a_match_across_two_words(self):
+        self.assertEqual(self.context(dict(phrases=['世界|面臨'])), {'世界面臨': '世界面臨'})
+
+    def test_target_boundary_converts_each_word(self):
+        self.assertEqual(self.context(dict(phrases=['體內|內存'])), {})
+        self.assertEqual(self.context(dict(phrases=['國內|存', '的內存|在']),
+                                      rules={**self.CONTEXT_RULES, '內存在': '內存在'}),
+                         {'國內存': '國內存', '的內存在': '的記憶體在'})
+
+    def test_target_boundary_does_not_cut_the_next_word(self):
+        # 溝通|信 alone would leave 溝通信息 half converted.
+        self.assertEqual(self.context(dict(phrases=['溝通|信'])),
+                         {'溝通信': '溝通信', '溝通信息': '溝通資訊'})
+
+    def test_target_context_keeps_only_entries_it_needs(self):
+        self.assertEqual(self.context(dict(phrases=['世界|面臨', '全世界|面臨'])),
+                         {'世界面臨': '世界面臨'})
+        self.assertEqual(self.context(dict(phrases=['世界|和平'])), {})
+
+    def test_target_context_can_replace_the_default_of_a_word(self):
+        # 移動 now stays 移動. The phrases follow the new default, not the upstream rule.
+        rules = {'移動': '行動', '動圖': '動畫', '移動端': '行動裝置端'}
+        self.assertEqual(self.context(dict(keep=['移動', '移動到'], phrases=['移動|端口'],
+                                           pairs=[['移動設備', '行動裝置']]), rules=rules),
+                         {'移動': '移動', '移動端口': '移動端口', '移動設備': '行動裝置'})
+
+    def test_target_context_protects_the_regional_spelling(self):
+        rules = {'類的': '類別的', '麪': '麵'}
+        self.assertEqual(self.context(dict(heads=['人類', '麪類'], tails=['的']), rules=rules),
+                         {'人類的': '人類的', '麪類的': '麵類的', '麵類的': '麵類的'})
+
+    def test_target_context_respects_its_locales(self):
+        self.assertEqual(self.context(dict(phrases=['世界|面臨'], locales=['twp'])), {})
+
+    def test_unstable_target_context_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'not stable'):
+            self.context(dict(pairs=[['用戶接口', '用戶界面']]))
+
+    def test_boundary_cannot_split_a_whole_rule(self):
+        with self.assertRaisesRegex(ValueError, 'splits a whole rule'):
+            self.context(dict(phrases=['界|面']))
+
+    def test_target_contexts_are_validated(self):
+        for group, message in ((dict(note=' ', keep=['人類']), 'needs a note'),
+                               (dict(note='test', phrases=['世界面臨']), 'needs a word boundary'),
+                               (dict(note='test', keep=['類']), 'longer phrase'),
+                               (dict(note='test', keep=['人類'], pairs=[['人類', '人']]), 'Duplicate'),
+                               (dict(note='test', keep=['人類'], locales=['cn']), 'Unknown target locale')):
+            with self.subTest(group=group):
+                rules = copy.deepcopy(self.rules)
+                rules['target_contexts'].append(group)
                 with self.assertRaisesRegex(ValueError, message):
                     validate_rules(rules)
 

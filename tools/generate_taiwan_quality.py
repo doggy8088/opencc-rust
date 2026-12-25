@@ -37,6 +37,39 @@ def validate_rules(rules):
     for group in rules.get('source_cn_groups', []):
         validate_source_cn(group)
     validate_boundaries(rules.get('source_cn_boundaries', []))
+    validate_target_contexts(rules.get('target_contexts', []))
+
+
+def target_context_entries(group):
+    """Yield (words, target) for one group; target None means: convert word by word."""
+    for phrase in group.get('phrases', []):
+        yield phrase.split('|'), None
+    for head in group.get('heads', []):
+        for tail in group['tails']:
+            yield [head, tail], None
+    for word in group.get('keep', []):
+        yield [word], word
+    for source, target in group.get('pairs', []):
+        yield [source], target
+
+
+def validate_target_contexts(groups):
+    """Target entries need a reason, a real word boundary, and one target per key."""
+    seen = set()
+    for group in groups:
+        if not group['note'].strip():
+            raise ValueError('Target context group needs a note')
+        if not set(group.get('locales', ['tw2'])) <= {'tw2', 'twp'}:
+            raise ValueError(f"Unknown target locale: {group['locales']}")
+        for words, target in target_context_entries(group):
+            key = ''.join(words)
+            if not all(words) or (target is None and len(words) < 2):
+                raise ValueError(f'Boundary phrase needs a word boundary: {"|".join(words)}')
+            if len(key) < 2:
+                raise ValueError(f'Target context needs a longer phrase: {key}')
+            if key in seen:
+                raise ValueError(f'Duplicate target context: {key}')
+            seen.add(key)
 
 
 def validate_boundaries(groups):
@@ -188,6 +221,79 @@ def boundary_patch(rules, constants, cn_patch):
     return patch
 
 
+def target_context_patch(groups, canonical, variants, locale, reviewed):
+    """Fix target rules that match across a word boundary or in the wrong sense.
+
+    Many tw2 rules come from a pipeline that segmented the text first. A Trie
+    does not, so 界面 also matches inside 世界面臨. Each phrase marks the
+    boundary (世界|面臨): its words are converted one by one and joined, so every
+    locale gets its own correct target. Entries a locale does not need are left out.
+    """
+    variants = index_rules(variants)
+    groups = [group for group in groups if locale in group.get('locales', ['tw2'])]
+    # A word listed with its own target (移動 stays 移動) replaces the upstream rule, so
+    # the words of a boundary phrase must see it too.
+    explicit = {words[0]: apply_index(target, variants) if target == words[0] else target
+                for group in groups for words, target in target_context_entries(group)
+                if target is not None}
+    words_known = {**canonical, **explicit}
+    index = index_rules(words_known)
+    patch, following = {}, {}
+    for group in groups:
+        for words, target in target_context_entries(group):
+            key = ''.join(words)
+            if target is None and words_known.get(key, key) != key:
+                raise ValueError(f'Boundary phrase splits a whole rule: {key} -> {words_known[key]}')
+            value = ''.join(apply_index(word, variants if target == key else index)
+                            for word in words) if target in (None, key) else target
+            if reviewed.get(key, value) != value:
+                raise ValueError(f'Conflicting targets for {key}: {reviewed[key]} / {value}')
+            patch[key] = value
+            # 麪類的 prints 麵類的, which needs the same protection on the next pass.
+            # Hand-written targets get no such help: an unstable one is a mistake.
+            if target is None or target == key:
+                patch.setdefault(value, value)
+            # 溝通|信 must not swallow the first character of 信息. Convert every
+            # two-character rule that starts with the last word as well; the pruning
+            # below keeps only the combinations that would otherwise come out wrong.
+            # Longer rules (翻動|圖瓦盧) would only add entries nobody writes.
+            if target is None and not group.get('heads'):
+                head = ''.join(apply_index(word, index) for word in words[:-1])
+                for source, converted in words_known.items():
+                    if len(source) == 2 and source.startswith(words[-1]) and source != words[-1]:
+                        longer = ''.join(words[:-1]) + source
+                        if longer not in words_known:
+                            following.setdefault(longer, head + converted)
+    following = {key: value for key, value in following.items() if key not in patch}
+    patch.update(following)
+    # Drop what the other rules already get right. Longest first, so that a short
+    # entry (在|線上) is kept and the longer one it covers (現在|線上) is not.
+    for key in sorted(patch, key=len, reverse=True):
+        rest = {k: v for k, v in patch.items() if k != key and k in key}
+        if apply_context(key, canonical, rest) == patch[key]:
+            del patch[key]
+    # An upstream target can itself be unstable (點擊保存 -> 點擊儲存 -> 點選儲存). Do not
+    # copy those; dropping one can expose another, so repeat until none is left.
+    while True:
+        index = index_rules({**canonical, **patch})
+        drop = [key for key, value in patch.items()
+                if key in following and apply_index(value, index) != value]
+        if not drop:
+            break
+        for key in drop:
+            del patch[key]
+    unstable = [f'{key} -> {value} -> {apply_index(value, index)}' for key, value in patch.items()
+                if apply_index(value, index) != value]
+    if unstable:
+        raise ValueError(f'Target context is not stable: {unstable}')
+    return patch
+
+
+def apply_context(text, canonical, extra):
+    relevant = {k: v for k, v in canonical.items() if k in text}
+    return replace(text, {**relevant, **extra})
+
+
 def entries(text):
     for line in re.split(r'[|\n]', text):
         line = line.strip()
@@ -271,6 +377,7 @@ def main():
     patches = {'cn': '\n'.join(k + '\t' + v for k, v in sorted(cn_patch.items())) + '\n'}
     audit = {}
     disabled = {}
+    used_contexts = set()
     for locale, names in {
         'tw2': ['TWVariants', 'TWPhrasesCustom', 'TW2Tai'],
         'twp': ['TWVariants', 'TWPhrasesIT', 'TWPhrasesName', 'TWPhrasesOther'],
@@ -300,9 +407,21 @@ def main():
                          if key not in disabled[locale]}
         # Newly composed phrases must also convert their other words (e.g.
         # 軟件項目 -> 軟體專案), without recursively converting base targets.
-        canonical = {**base, **phrases}
+        canonical = {**base, **patch, **phrases}
+        spelling = {k: v for k, v in canonical.items() if len(k) == 1}
+        contexts = target_context_patch(rules.get('target_contexts', []), canonical, spelling,
+                                        locale, phrases)
+        canonical.update(contexts)
         patch.update((key, replace(value, canonical)) for key, value in phrases.items())
+        patch.update(contexts)
+        used_contexts.update(contexts)
         patches[locale] = '\n'.join(k + '\t' + v for k, v in sorted(patch.items())) + '\n'
+
+    unused = [''.join(words) for group in rules.get('target_contexts', [])
+              for words, _ in target_context_entries(group)
+              if ''.join(words) not in used_contexts and not group.get('heads')]
+    if unused:
+        raise ValueError(f'Target contexts change nothing: {unused}')
 
     def write(path, text):
         destination = ROOT / path
