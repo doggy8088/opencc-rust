@@ -106,6 +106,15 @@ def validate_boundaries(groups):
             if key in seen:
                 raise ValueError(f'Duplicate boundary phrase: {key}')
             seen.add(key)
+        for crossing in group.get('crossings', []):
+            for head in crossing['heads']:
+                for tail in crossing['tails']:
+                    if len(head) < 2 or len(tail) < 2 or head[-1] != tail[0]:
+                        raise ValueError(f'Crossing words must share one character: {head} / {tail}')
+                for word in crossing.get('except', []):
+                    if not any((head[-1] + word).startswith(tail) and head[-1] + word != tail
+                               for tail in crossing['tails']):
+                        raise ValueError(f'Crossing exception must extend a tail: {word}')
 
 
 def validate_source_cn(config):
@@ -218,10 +227,15 @@ def boundary_patch(rules, constants, cn_patch):
                 raise ValueError(f'Conflicting source patches for {key}: {cn_patch[key]} / {value}')
             patch[key] = value
     index = index_rules({**base, **cn_patch, **patch})
-    for key, value in patch.items():
-        without = {k: v for k, v in patch.items() if k != key and k in key}
-        if apply_index(key, before) == value and not any(k in key for k in without):
-            raise ValueError(f'Boundary phrase changes nothing: {key}')
+    crossed = crossing_phrases(rules, index)
+    # 电表示数 is needed only because the crossing 电表 / 表示 would cut it.
+    unused = [key for key, value in patch.items() if apply_index(key, before) == value
+              and not any(k != key and k in key for k in {**patch, **crossed})]
+    if unused:
+        raise ValueError(f'Boundary phrases change nothing: {unused}')
+    for key, value in crossed.items():
+        if key not in upstream and key not in cn_patch:
+            patch.setdefault(key, value)
     excluded = set(rules.get('source_cn_unstable_targets', []))
     # An upstream target that a patch replaced (戰略伙伴, now 戰略夥伴) is not protected.
     targets = {**upstream, **cn_patch, **patch}
@@ -239,6 +253,29 @@ def boundary_patch(rules, constants, cn_patch):
         if apply_index(key, index) != value or apply_index(value, index) != value:
             raise ValueError(f'Boundary patch is not stable: {key} -> {value}')
     return patch
+
+
+def crossing_phrases(rules, index):
+    """Combine words that overlap in one character: 看表 and 表演 give 看表演.
+
+    The shared character belongs to the second word, so 看 and 表演 are converted
+    separately. Combinations that already come out right are left out. Words in
+    `except` start right after the first word instead: 手表 and 现在, not 表现.
+    """
+    phrases = {}
+    for group in rules.get('source_cn_boundaries', []):
+        for crossing in group.get('crossings', []):
+            for head in crossing['heads']:
+                for tail in crossing['tails']:
+                    target = apply_index(tail, index)
+                    if apply_index(head, index)[-1] == target[0]:
+                        raise ValueError(f'Crossing words do not conflict: {head} / {tail}')
+                    key, value = head[:-1] + tail, apply_index(head[:-1], index) + target
+                    if apply_index(key, index) != value:
+                        phrases[key] = value
+                for word in crossing.get('except', []):
+                    phrases[head + word] = apply_index(head, index) + apply_index(word, index)
+    return phrases
 
 
 def target_context_patch(groups, canonical, variants, locale, reviewed):

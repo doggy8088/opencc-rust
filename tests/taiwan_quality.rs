@@ -110,3 +110,24 @@ fn traditional_output_respects_word_boundaries() {
         assert_eq!(c.convert(&once), expected, "{input}");
     }
 }
+
+#[test]
+fn table_and_watch_are_distinguished_on_every_traditional_route() {
+    for locale in ["t", "tw", "hk"] {
+        let c = converter("cn", locale).unwrap();
+        for (input, expected) in [
+            (
+                "显示表单、对表格、喜欢表演、毫秒表示、密码表",
+                "顯示表單、對表格、喜歡表演、毫秒表示、密碼表",
+            ),
+            (
+                "显示手表、电子表、手表带、转速表达到、制表匠",
+                "顯示手錶、電子錶、手錶帶、轉速錶達到、製錶匠",
+            ),
+        ] {
+            let once = c.convert(input);
+            assert_eq!(once, expected, "{locale}: {input}");
+            assert_eq!(c.convert(&once), expected, "{locale}: {input}");
+        }
+    }
+}

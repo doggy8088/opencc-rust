@@ -92,7 +92,7 @@ class PolicyValidationTests(unittest.TestCase):
         self.assertEqual(self.boundary([['托尔', '託爾']]), {'托尔': '託爾'})
 
     def test_boundary_phrase_that_changes_nothing_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'changes nothing'):
+        with self.assertRaisesRegex(ValueError, 'change nothing'):
             self.boundary([['头发', '頭髮']])
 
     def test_unstable_boundary_phrase_is_rejected(self):
@@ -107,6 +107,55 @@ class PolicyValidationTests(unittest.TestCase):
                 rules = copy.deepcopy(self.rules)
                 rules['source_cn_boundaries'].append(dict(note='test', phrases=[phrases]))
                 with self.assertRaisesRegex(ValueError, message):
+                    validate_rules(rules)
+
+    CROSSING_CONSTANTS = dict(
+        STCharacters='达 達|单 單|码 碼', STPhrases='看表 看錶|码表 碼錶|表 表',
+        TWVariants='', HKVariants='', TSCharacters='達 达|單 单|碼 码|錶 表')
+
+    def crossing(self, heads, tails, phrases=(), **options):
+        group = dict(note='test', phrases=list(phrases),
+                     crossings=[dict(heads=heads, tails=tails, **options)])
+        return boundary_patch(dict(source_cn_boundaries=[group]), self.CROSSING_CONSTANTS, {})
+
+    def test_crossing_words_share_one_character(self):
+        self.assertEqual(self.crossing(['看表', '码表'], ['表演', '表达']),
+                         {'看表演': '看表演', '看表达': '看表達', '看表達': '看表達',
+                          '码表演': '碼表演', '码表达': '碼表達'})
+
+    def test_crossing_exception_is_kept_although_it_changes_nothing_alone(self):
+        patch = self.crossing(['看表'], ['表达'], [['看表达到', '看錶達到']])
+        self.assertEqual(patch, {'看表达到': '看錶達到', '看表达': '看表達', '看表達': '看表達'})
+
+    def test_crossing_exception_starts_after_the_first_word(self):
+        patch = self.crossing(['看表', '码表'], ['表达'], **{'except': ['达到']})
+        self.assertEqual({key: patch[key] for key in ('看表达', '看表达到', '码表达到')},
+                         {'看表达': '看表達', '看表达到': '看錶達到', '码表达到': '碼錶達到'})
+
+    def test_crossing_exception_must_extend_a_tail(self):
+        for word in ('达', '到达'):
+            with self.subTest(word=word):
+                rules = copy.deepcopy(self.rules)
+                rules['source_cn_boundaries'].append(dict(note='test', phrases=[], crossings=[
+                    {'heads': ['看表'], 'tails': ['表达'], 'except': [word]}]))
+                with self.assertRaisesRegex(ValueError, 'extend a tail'):
+                    validate_rules(rules)
+
+    def test_crossing_skips_combinations_that_are_already_right(self):
+        patch = self.crossing(['看表'], ['表演'], [['看表演', '看表演']])
+        self.assertEqual(patch, {'看表演': '看表演'})
+
+    def test_crossing_words_without_a_conflict_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'do not conflict'):
+            self.crossing(['单表'], ['表演'])
+
+    def test_crossing_words_are_validated(self):
+        for heads, tails in ((['看表'], ['演出']), (['表'], ['表演']), (['看表'], ['表'])):
+            with self.subTest(heads=heads, tails=tails):
+                rules = copy.deepcopy(self.rules)
+                rules['source_cn_boundaries'].append(
+                    dict(note='test', phrases=[], crossings=[dict(heads=heads, tails=tails)]))
+                with self.assertRaisesRegex(ValueError, 'share one character'):
                     validate_rules(rules)
 
     CONTEXT_RULES = {'界面': '介面', '內存': '記憶體', '通信': '通訊', '信息': '資訊',
