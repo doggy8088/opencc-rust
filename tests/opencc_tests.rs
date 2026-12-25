@@ -149,7 +149,7 @@ fn built_in_converter_handles_cn_to_tw2_mixed_punctuation_and_unicode_edges() {
     let converter = converter("cn", "tw2").unwrap();
     let cases = [
         ("控制台打印日志", "輸出到 Console記錄"),
-        ("元数据 API", "Metadata API"),
+        ("元数据 API", "中繼資料 API"),
         ("类（ Class ）加载器", "類別（ Class ）載入器"),
         ("（视频）", "（影片）"),
         ("数据库🚀网络请求", "資料庫🚀網路請求"),

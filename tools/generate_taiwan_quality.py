@@ -40,6 +40,10 @@ def validate_rules(rules):
     validate_target_contexts(rules.get('target_contexts', []))
 
 
+# Marks a whitelist entry: the group's word becomes its "to", the neighbour converts as usual.
+SENSE = object()
+
+
 def target_context_entries(group):
     """Yield (words, target) for one group; target None means: convert word by word."""
     for phrase in group.get('phrases', []):
@@ -51,6 +55,13 @@ def target_context_entries(group):
         yield [word], word
     for source, target in group.get('pairs', []):
         yield [source], target
+    # Whitelist: the word itself stays, and only the listed neighbours select the other sense.
+    if 'word' in group:
+        yield [group['word']], group['word']
+        for before in group.get('before', []):
+            yield [before, group['word']], SENSE
+        for after in group.get('after', []):
+            yield [group['word'], after], SENSE
 
 
 def validate_target_contexts(groups):
@@ -61,15 +72,24 @@ def validate_target_contexts(groups):
             raise ValueError('Target context group needs a note')
         if not set(group.get('locales', ['tw2'])) <= {'tw2', 'twp'}:
             raise ValueError(f"Unknown target locale: {group['locales']}")
+        if 'word' in group:
+            if not group.get('to') or not (group.get('before') or group.get('after')):
+                raise ValueError(f"Whitelist needs a target and neighbours: {group['word']}")
+            for neighbour in group.get('before', []) + group.get('after', []):
+                # 子|項目 also matches inside 電子項目. Spell such a phrase out in "pairs".
+                if len(neighbour.strip()) < 2:
+                    raise ValueError(f"Whitelist neighbour is too short: {group['word']} {neighbour}")
         for words, target in target_context_entries(group):
             key = ''.join(words)
             if not all(words) or (target is None and len(words) < 2):
                 raise ValueError(f'Boundary phrase needs a word boundary: {"|".join(words)}')
             if len(key) < 2:
                 raise ValueError(f'Target context needs a longer phrase: {key}')
-            if key in seen:
+            # tw2 and twp may choose different targets for the same phrase.
+            places = {(key, locale) for locale in group.get('locales', ['tw2'])}
+            if places & seen:
                 raise ValueError(f'Duplicate target context: {key}')
-            seen.add(key)
+            seen |= places
 
 
 def validate_boundaries(groups):
@@ -235,13 +255,37 @@ def target_context_patch(groups, canonical, variants, locale, reviewed):
     # the words of a boundary phrase must see it too.
     explicit = {words[0]: apply_index(target, variants) if target == words[0] else target
                 for group in groups for words, target in target_context_entries(group)
-                if target is not None}
+                if target not in (None, SENSE)}
     words_known = {**canonical, **explicit}
     index = index_rules(words_known)
     patch, following = {}, {}
     for group in groups:
         for words, target in target_context_entries(group):
             key = ''.join(words)
+            if target is SENSE:
+                word, sense = group['word'], group['to']
+                known = words_known.get(key)
+                target = ''.join(sense if part == word else apply_index(part, index) for part in words)
+                if known is not None and known not in (key, target):
+                    raise ValueError(f'Whitelist splits a whole rule: {key} -> {known}')
+                # 臨時|文件 must leave 臨時文件夾 alone, and 文件|格式 must not cut 格式化.
+                # Rules that keep the word (項目清單) say nothing about this sense. After
+                # the word every longer rule counts (登錄|日誌文件). Before it, one more
+                # character is enough (not 臨時|文件旅遊), plus reviewed words (創建|項目文件)
+                # and whatever a longer rule would cut in turn (臨時文件名 needs 臨時文件名稱).
+                head = ''.join(sense if part == word else apply_index(part, index)
+                               for part in words[:-1])
+                tails = {source: converted for source, converted in words_known.items()
+                         if source.startswith(words[-1]) and source != words[-1]
+                         and not converted.startswith(word)}
+                short = tuple(source for source in tails if words[-1] != word
+                              or source in explicit or len(source) == len(word) + 1)
+                for source, converted in tails.items():
+                    longer = ''.join(words[:-1]) + source
+                    if short and source.startswith(short) and longer not in words_known:
+                        following.setdefault(longer, head + converted)
+                patch[key] = target
+                continue
             if target is None and words_known.get(key, key) != key:
                 raise ValueError(f'Boundary phrase splits a whole rule: {key} -> {words_known[key]}')
             value = ''.join(apply_index(word, variants if target == key else index)
@@ -419,7 +463,8 @@ def main():
 
     unused = [''.join(words) for group in rules.get('target_contexts', [])
               for words, _ in target_context_entries(group)
-              if ''.join(words) not in used_contexts and not group.get('heads')]
+              if ''.join(words) not in used_contexts and not group.get('heads')
+              and words != [group.get('word')]]
     if unused:
         raise ValueError(f'Target contexts change nothing: {unused}')
 

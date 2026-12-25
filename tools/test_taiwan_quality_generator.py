@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 from generate_taiwan_quality import (boundary_patch, source_cn_patch,
-                                      target_context_patch, validate_rules)
+                                      target_context_patch, validate_target_contexts, validate_rules)
 
 
 class PolicyValidationTests(unittest.TestCase):
@@ -143,6 +143,50 @@ class PolicyValidationTests(unittest.TestCase):
         self.assertEqual(self.context(dict(keep=['移動', '移動到'], phrases=['移動|端口'],
                                            pairs=[['移動設備', '行動裝置']]), rules=rules),
                          {'移動': '移動', '移動端口': '移動端口', '移動設備': '行動裝置'})
+
+    WHITELIST_RULES = {'項目': '專案', '文件夾': '資料夾', '文件名': '檔名', '文件名稱': '檔案名稱',
+                       '文件旅遊': '文件旅遊', '創建': '建立', '格式化': '排版'}
+
+    def test_whitelist_keeps_the_bare_word(self):
+        self.assertEqual(self.context(dict(word='項目', to='專案', before=['創建'], after=['名稱']),
+                                      rules=self.WHITELIST_RULES),
+                         {'項目': '項目', '創建項目': '建立專案', '項目名稱': '專案名稱'})
+
+    def test_whitelist_does_not_cut_a_longer_word(self):
+        # 臨時文件 alone would turn 臨時文件夾 into 臨時檔案夾.
+        self.assertEqual(self.context(dict(word='文件', to='檔案', before=['臨時'], after=['格式']),
+                                      rules=self.WHITELIST_RULES),
+                         {'臨時文件': '臨時檔案', '臨時文件夾': '臨時資料夾', '臨時文件名': '臨時檔名',
+                          '臨時文件名稱': '臨時檔案名稱', '文件格式': '檔案格式',
+                          '文件格式化': '檔案排版'})
+
+    def test_whitelist_protects_every_longer_rule_after_the_word(self):
+        self.assertEqual(self.context(dict(word='登錄', to='登入', after=['日誌']),
+                                      rules={'日誌': '記錄', '日誌文件': '記錄檔'}),
+                         {'登錄日誌': '登入記錄', '登錄日誌文件': '登入記錄檔'})
+
+    def test_whitelist_uses_the_reviewed_words_of_its_group(self):
+        self.assertEqual(self.context(dict(word='項目', to='專案', before=['創建'],
+                                           pairs=[['項目文件', '專案檔案']]),
+                                      rules={'創建': '建立'}),
+                         {'創建項目': '建立專案', '項目文件': '專案檔案', '創建項目文件': '建立專案檔案'})
+
+    def test_whitelist_cannot_split_a_whole_rule(self):
+        with self.assertRaisesRegex(ValueError, 'splits a whole rule'):
+            self.context(dict(word='文件', to='檔案', before=['鏡像']), rules={'鏡像文件': '映像檔'})
+
+    def test_whitelist_neighbours_are_validated(self):
+        for group in (dict(word='項目', to='專案', before=['子']), dict(word='項目', to='專案'),
+                      dict(word='項目', before=['開源'])):
+            with self.subTest(group=group), self.assertRaises(ValueError):
+                validate_target_contexts([dict(note='test', **group)])
+
+    def test_locales_can_choose_different_targets(self):
+        groups = [dict(note='test', locales=[locale], pairs=[['來源文件', target]])
+                  for locale, target in (('tw2', '來源文件'), ('twp', '來源檔案'))]
+        validate_target_contexts(groups)
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            validate_target_contexts(groups + groups[:1])
 
     def test_target_context_protects_the_regional_spelling(self):
         rules = {'類的': '類別的', '麪': '麵'}
