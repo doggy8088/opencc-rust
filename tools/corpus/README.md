@@ -10,6 +10,7 @@ python3 -I ~/projects/opencc-corpora/tools/manifest.py ~/projects/opencc-corpora
 python3 -I tools/corpus/evaluate.py ~/projects/opencc-corpora target/release/examples/convert_lines
 python3 -I tools/corpus/evaluate.py ~/projects/opencc-corpora target/release/examples/convert_lines --sealed
 python3 tools/corpus/test_evaluate.py
+python3 tools/corpus/test_scan_boundaries.py
 ```
 
 加上 `--to tw2g` 可以評測其他目的地區代碼，`--json FILE` 會另存結果。
@@ -26,6 +27,14 @@ python3 tools/corpus/test_evaluate.py
 | `terms` | 國家教育研究院名詞表中，兩岸同詞卻被改掉的比例，以及不同詞的命中數 | `rate` 減少，`hit` 不減 |
 
 往返測試只能找出「不該轉卻轉了」。「該轉卻沒轉」要看 `human` 與 `terms.hit`。
+
+## 掃描詞界
+
+```bash
+python3 tools/corpus/scan_boundaries.py ~/projects/opencc-corpora target/release/examples/convert_lines --list quality/boundary-scan.tsv --json /tmp/patterns.json
+```
+
+需要 `jieba`（`pip install jieba`），也會讀取同層的 `opencc-py`。`--list` 輸出觸發過的詞條，`--json` 輸出每一種被切斷的組合與例句。jieba 也會斷錯，所以每一種組合都要用人判斷。加上 `--to twp` 可以掃描其他路線。不會讀取封存集。
 
 ## 封存集
 

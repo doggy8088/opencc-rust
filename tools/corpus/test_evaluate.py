@@ -1,6 +1,6 @@
 """usage: python3 tools/corpus/test_evaluate.py"""
 import unittest
-from evaluate import agreement, changed_spans, in_test_half, sentences, word_verdict
+from evaluate import agreement, changed_spans, in_test_half, sentences, software_forms, word_verdict
 
 
 class EvaluateTests(unittest.TestCase):
@@ -19,9 +19,15 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(agreement('完全不同的句子', '鼓勵並支持他們', '鼓勵並支援他們'), (0, 0))
 
     def test_word_verdict(self):
-        self.assertEqual(word_verdict('建立物件', '對象', '物件'), 0)
-        self.assertEqual(word_verdict('安置對象', '對象', '物件'), 1)
-        self.assertEqual(word_verdict('目標', '對象', '物件'), 2)
+        self.assertEqual(word_verdict('建立物件', '對象', ['物件']), 0)
+        self.assertEqual(word_verdict('安置對象', '對象', ['物件']), 1)
+        self.assertEqual(word_verdict('目標', '對象', ['物件']), 2)
+
+    def test_the_verdict_uses_the_form_that_was_printed(self):
+        self.assertEqual(software_forms('組態檔', '配置', '組態|設定'), ['組態'])
+        self.assertEqual(software_forms('人員配置', '配置', '組態|設定'), [])
+        self.assertEqual(word_verdict('設定檔', '配置', ['組態']), 2)
+        self.assertEqual(word_verdict('設定檔', '配置', ['設定']), 0)
 
     def test_sentences_drop_private_use_characters(self):
         self.assertEqual(list(sentences('這是一個完整句子。短句。含造字\ue000的句子不要用。')), ['這是一個完整句子。'])

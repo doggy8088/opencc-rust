@@ -8,10 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 HAN = re.compile('[\u4e00-\u9fff]')
 PRIVATE = re.compile('[\ue000-\uf8ff\u2e80-\u2fdf\uf900-\ufaff]')
 
-# Words with one meaning in software and another elsewhere: Simplified -> (Taiwan general form, tw2 software form)
+# Words with one meaning in software and another elsewhere: Simplified -> (Taiwan general form, tw2 software form).
+# 配置 became 設定 in 0.1.14; both are listed so that older versions stay comparable.
 DOMAIN_WORDS = {
     '支持': ('支持', '支援'), '程序': ('程序', '程式'), '对象': ('對象', '物件'), '设置': ('設置', '設定'),
-    '运行': ('運行', '執行'), '实现': ('實現', '實作'), '配置': ('配置', '組態'), '连接': ('連接', '連線'),
+    '运行': ('運行', '執行'), '实现': ('實現', '實作'), '配置': ('配置', '組態|設定'), '连接': ('連接', '連線'),
     '类型': ('類型', '型別'), '社区': ('社區', '社群'), '高级': ('高級', '進階'), '异常': ('異常', '例外'),
     '声明': ('聲明', '宣告'), '事务': ('事務', '交易'), '响应': ('響應', '回應'), '调度': ('調度', '排程'),
     '标签': ('標籤', '標記'), '性能': ('性能', '效能')}
@@ -56,9 +57,14 @@ def agreement(human, base, output):
     return same, differ
 
 
-def word_verdict(human, keep, convert):
-    """0: the human translation uses the software form, 1: it keeps the general form, 2: neither."""
-    return 1 if keep in human else 0 if convert in human else 2
+def software_forms(output, keep, soft):
+    """The software forms that `output` uses in place of the general form."""
+    return [] if keep in output else [word for word in soft.split('|') if word in output]
+
+
+def word_verdict(human, keep, used):
+    """0: the human translation uses the same software form, 1: it keeps the general form, 2: neither."""
+    return 1 if keep in human else 0 if any(word in human for word in used) else 2
 
 
 def sentences(text, low=6, high=200):
@@ -131,7 +137,7 @@ class Evaluator:
         counts = collections.Counter()
         for s, o in zip(lines, out):
             for cn, (keep, soft) in DOMAIN_WORDS.items():
-                if cn in s and soft in o and keep not in o:
+                if cn in s and software_forms(o, keep, soft):
                     counts[cn] += s.count(cn)
         total = sum(counts.values())
         return dict(han=han, converted=total, per_10k=round(total / han * 1e4, 1), words=dict(counts.most_common()))
@@ -156,8 +162,9 @@ class Evaluator:
             words = [0, 0, 0]
             for (c, t), o in zip(pairs, out):
                 for cn, (keep, soft) in DOMAIN_WORDS.items():
-                    if cn in c and soft in o and keep not in o:
-                        words[word_verdict(t, keep, soft)] += 1
+                    used = software_forms(o, keep, soft) if cn in c else []
+                    if used:
+                        words[word_verdict(t, keep, used)] += 1
             result[name] = dict(pairs=len(pairs), same=sum(x for x, _ in n), differ=sum(y for _, y in n),
                                 domain_words=dict(human_converts=words[0], human_keeps=words[1], neither=words[2]))
         return result
