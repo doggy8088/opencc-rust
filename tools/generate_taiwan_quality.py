@@ -70,7 +70,7 @@ def validate_target_contexts(groups):
     for group in groups:
         if not group['note'].strip():
             raise ValueError('Target context group needs a note')
-        if not set(group.get('locales', ['tw2'])) <= {'tw2', 'twp'}:
+        if not set(group.get('locales', ['tw2'])) <= {'tw2', 'twp', 'tw2g'}:
             raise ValueError(f"Unknown target locale: {group['locales']}")
         if 'word' in group:
             if not group.get('to') or not (group.get('before') or group.get('after')):
@@ -85,7 +85,7 @@ def validate_target_contexts(groups):
                 raise ValueError(f'Boundary phrase needs a word boundary: {"|".join(words)}')
             if len(key) < 2:
                 raise ValueError(f'Target context needs a longer phrase: {key}')
-            # tw2 and twp may choose different targets for the same phrase.
+            # Each locale may choose its own target for the same phrase.
             places = {(key, locale) for locale in group.get('locales', ['tw2'])}
             if places & seen:
                 raise ValueError(f'Duplicate target context: {key}')
@@ -301,6 +301,27 @@ def crossing_phrases(rules, index, upstream):
     return phrases
 
 
+def select_contexts(groups, locale):
+    """The groups of one locale. tw2g also uses every tw2 group, but its own entries win."""
+    own = [group for group in groups if locale in group.get('locales', ['tw2'])]
+    if locale != 'tw2g':
+        return own
+    taken = {''.join(words) for group in own for words, _ in target_context_entries(group)}
+    return own + [{'inherited': [
+        (words, target, group) for words, target in target_context_entries(group)
+        if ''.join(words) not in taken]} for group in select_contexts(groups, 'tw2') if group not in own]
+
+
+def selected_entries(groups):
+    """Yield (words, target, group) for the groups that select_contexts returned."""
+    for group in groups:
+        if 'inherited' in group:
+            yield from group['inherited']
+        else:
+            for words, target in target_context_entries(group):
+                yield words, target, group
+
+
 def target_context_patch(groups, canonical, variants, locale, reviewed):
     """Fix target rules that match across a word boundary or in the wrong sense.
 
@@ -310,64 +331,62 @@ def target_context_patch(groups, canonical, variants, locale, reviewed):
     locale gets its own correct target. Entries a locale does not need are left out.
     """
     variants = index_rules(variants)
-    groups = [group for group in groups if locale in group.get('locales', ['tw2'])]
+    selected = list(selected_entries(select_contexts(groups, locale)))
     # A word listed with its own target (移動 stays 移動) replaces the upstream rule, so
     # the words of a boundary phrase must see it too.
     explicit = {words[0]: apply_index(target, variants) if target == words[0] else target
-                for group in groups for words, target in target_context_entries(group)
-                if target not in (None, SENSE)}
+                for words, target, _ in selected if target not in (None, SENSE)}
     words_known = {**canonical, **explicit}
     index = index_rules(words_known)
     patch, following = {}, {}
-    for group in groups:
-        for words, target in target_context_entries(group):
-            key = ''.join(words)
-            if target is SENSE:
-                word, sense = group['word'], group['to']
-                known = words_known.get(key)
-                target = ''.join(sense if part == word else apply_index(part, index) for part in words)
-                if known is not None and known not in (key, target):
-                    raise ValueError(f'Whitelist splits a whole rule: {key} -> {known}')
-                # 臨時|文件 must leave 臨時文件夾 alone, and 文件|格式 must not cut 格式化.
-                # Rules that keep the word (項目清單) say nothing about this sense. After
-                # the word every longer rule counts (登錄|日誌文件). Before it, one more
-                # character is enough (not 臨時|文件旅遊), plus reviewed words (創建|項目文件)
-                # and whatever a longer rule would cut in turn (臨時文件名 needs 臨時文件名稱).
-                head = ''.join(sense if part == word else apply_index(part, index)
-                               for part in words[:-1])
-                tails = {source: converted for source, converted in words_known.items()
-                         if source.startswith(words[-1]) and source != words[-1]
-                         and not converted.startswith(word)}
-                short = tuple(source for source in tails if words[-1] != word
-                              or source in explicit or len(source) == len(word) + 1)
-                for source, converted in tails.items():
+    for words, target, group in selected:
+        key = ''.join(words)
+        if target is SENSE:
+            word, sense = group['word'], group['to']
+            known = words_known.get(key)
+            target = ''.join(sense if part == word else apply_index(part, index) for part in words)
+            if known is not None and known not in (key, target):
+                raise ValueError(f'Whitelist splits a whole rule: {key} -> {known}')
+            # 臨時|文件 must leave 臨時文件夾 alone, and 文件|格式 must not cut 格式化.
+            # Rules that keep the word (項目清單) say nothing about this sense. After
+            # the word every longer rule counts (登錄|日誌文件). Before it, one more
+            # character is enough (not 臨時|文件旅遊), plus reviewed words (創建|項目文件)
+            # and whatever a longer rule would cut in turn (臨時文件名 needs 臨時文件名稱).
+            head = ''.join(sense if part == word else apply_index(part, index)
+                           for part in words[:-1])
+            tails = {source: converted for source, converted in words_known.items()
+                     if source.startswith(words[-1]) and source != words[-1]
+                     and not converted.startswith(word)}
+            short = tuple(source for source in tails if words[-1] != word
+                          or source in explicit or len(source) == len(word) + 1)
+            for source, converted in tails.items():
+                longer = ''.join(words[:-1]) + source
+                if short and source.startswith(short) and longer not in words_known:
+                    following.setdefault(longer, head + converted)
+            patch[key] = target
+            continue
+        if target is None and words_known.get(key, key) != key:
+            raise ValueError(f'Boundary phrase splits a whole rule: {key} -> {words_known[key]}')
+        value = ''.join(apply_index(word, variants if target == key else index)
+                        for word in words) if target in (None, key) else target
+        if reviewed.get(key, value) != value:
+            raise ValueError(f'Conflicting targets for {key}: {reviewed[key]} / {value}')
+        patch[key] = value
+        # 麪類的 prints 麵類的, which needs the same protection on the next pass.
+        # Hand-written targets get no such help: an unstable one is a mistake.
+        if target is None or target == key:
+            patch.setdefault(value, value)
+        # 溝通|信 must not swallow the first character of 信息. Convert every
+        # two-character rule that starts with the last word as well; the pruning
+        # below keeps only the combinations that would otherwise come out wrong.
+        # Longer rules (翻動|圖瓦盧) would only add entries nobody writes.
+        if target is None and not group.get('heads'):
+            head = ''.join(apply_index(word, index) for word in words[:-1])
+            for source, converted in words_known.items():
+                if len(source) == 2 and source.startswith(words[-1]) and source != words[-1]:
                     longer = ''.join(words[:-1]) + source
-                    if short and source.startswith(short) and longer not in words_known:
+                    if longer not in words_known:
                         following.setdefault(longer, head + converted)
-                patch[key] = target
-                continue
-            if target is None and words_known.get(key, key) != key:
-                raise ValueError(f'Boundary phrase splits a whole rule: {key} -> {words_known[key]}')
-            value = ''.join(apply_index(word, variants if target == key else index)
-                            for word in words) if target in (None, key) else target
-            if reviewed.get(key, value) != value:
-                raise ValueError(f'Conflicting targets for {key}: {reviewed[key]} / {value}')
-            patch[key] = value
-            # 麪類的 prints 麵類的, which needs the same protection on the next pass.
-            # Hand-written targets get no such help: an unstable one is a mistake.
-            if target is None or target == key:
-                patch.setdefault(value, value)
-            # 溝通|信 must not swallow the first character of 信息. Convert every
-            # two-character rule that starts with the last word as well; the pruning
-            # below keeps only the combinations that would otherwise come out wrong.
-            # Longer rules (翻動|圖瓦盧) would only add entries nobody writes.
-            if target is None and not group.get('heads'):
-                head = ''.join(apply_index(word, index) for word in words[:-1])
-                for source, converted in words_known.items():
-                    if len(source) == 2 and source.startswith(words[-1]) and source != words[-1]:
-                        longer = ''.join(words[:-1]) + source
-                        if longer not in words_known:
-                            following.setdefault(longer, head + converted)
     following = {key: value for key, value in following.items() if key not in patch}
     patch.update(following)
     # Drop what the other rules already get right. Longest first, so that a short
@@ -393,6 +412,30 @@ def target_context_patch(groups, canonical, variants, locale, reviewed):
     return patch
 
 
+def general_patch(groups, words, tw2):
+    """tw2g for general documents: the entries to load on top of the complete tw2 dictionary.
+
+    Words such as 程序 and 對象 stay as they are unless a listed neighbour makes the
+    software sense clear. The tw2 boundary phrases are computed again with those
+    words, because 先進|程序 must not print 先進程式 here. `words` is tw2 without its
+    target contexts, and `tw2` is the dictionary that is loaded underneath.
+    """
+    spelling = {key: value for key, value in words.items() if len(key) == 1}
+    wanted = {**words, **target_context_patch(groups, words, spelling, 'tw2g', {})}
+    index = index_rules(wanted)
+    patch = {key: value for key, value in wanted.items() if tw2.get(key) != value}
+    # A tw2 entry cannot be removed, only given the result that tw2g computes.
+    patch.update((key, value) for key, value in
+                 ((key, apply_index(key, index)) for key in tw2 if key not in wanted)
+                 if value != tw2[key])
+    index = index_rules({**tw2, **patch})
+    unstable = [f'{key} -> {value} -> {apply_index(value, index)}' for key, value in patch.items()
+                if apply_index(value, index) != value]
+    if unstable:
+        raise ValueError(f'General patch is not stable: {unstable}')
+    return patch
+
+
 def apply_context(text, canonical, extra):
     relevant = {k: v for k, v in canonical.items() if k in text}
     return replace(text, {**relevant, **extra})
@@ -400,7 +443,7 @@ def apply_context(text, canonical, extra):
 
 # Every route a shared case can name. The fixture has one row per route, so a port
 # converts each row with its own locale and cannot skip one by accident.
-ROUTES = ('t', 'tw', 'hk', 'tw2', 'twp')
+ROUTES = ('t', 'tw', 'hk', 'tw2', 'twp', 'tw2g')
 
 # Simplified characters that upstream left in a Traditional phrase by mistake
 # (出戏 -> 出戏). Every other character in those phrases is used in both scripts.
@@ -417,7 +460,7 @@ def leftover_characters(constants):
     spelled = {name: {char for _, value in entries(constants[name]) for char in value}
                for name in ('TWVariants', 'HKVariants')}
     leftovers = {route: changed - shared for route in ROUTES}
-    for route in ('tw', 'tw2', 'twp'):
+    for route in ('tw', 'tw2', 'twp', 'tw2g'):
         leftovers[route] -= spelled['TWVariants']
     leftovers['hk'] -= spelled['HKVariants']
     return leftovers
@@ -459,6 +502,7 @@ def expand_cases(cases, semantic, gaps, leftovers):
     for case in semantic:
         rows.append((('tw2',), case['source'], case['expected']))
         rows.append((('twp',), case['source'], case.get('expected_twp', case['expected'])))
+        rows.append((('tw2g',), case['source'], case.get('expected_tw2g', case['expected'])))
     table = {}
     for routes, source, expected in rows:
         for route in routes:
@@ -621,10 +665,18 @@ def main():
                                         locale, phrases)
         canonical.update(contexts)
         patch.update((key, replace(value, canonical)) for key, value in phrases.items())
+        words = {**base, **patch}
         patch.update(contexts)
         used_contexts.update(contexts)
-        dictionaries.append((locale, (locale,), {**base, **patch}))
+        final = {**base, **patch}
+        dictionaries.append((locale, (locale,), final))
         patches[locale] = '\n'.join(k + '\t' + v for k, v in sorted(patch.items())) + '\n'
+        if locale == 'tw2':
+            overlay = general_patch(rules.get('target_contexts', []), words, final)
+            used_contexts.update(overlay)
+            dictionaries.append(('tw2g', ('tw2g',), {**final, **overlay}))
+            general = '\n'.join(k + '\t' + v for k, v in sorted(overlay.items())) + '\n'
+    patches['tw2g'] = general
 
     unused = [''.join(words) for group in rules.get('target_contexts', [])
               for words, _ in target_context_entries(group)

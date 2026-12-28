@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 from generate_taiwan_quality import (ROUTES, boundary_patch, check_dictionaries, check_spelling, expand_cases,
-                                      leftover_characters, source_cn_patch,
+                                      general_patch, leftover_characters, source_cn_patch,
                                       target_context_patch, validate_target_contexts, validate_rules)
 
 
@@ -293,6 +293,35 @@ class PolicyValidationTests(unittest.TestCase):
             validate_rules(self.rules)
 
 
+class GeneralDocumentTests(unittest.TestCase):
+    """tw2g is an overlay on the complete tw2 dictionary."""
+    WORDS = {'程序': '程式', '軟件': '軟體'}
+    GROUPS = [dict(note='tw2', phrases=['先進|程序']),
+              dict(note='tw2g', locales=['tw2g'], word='程序', to='程式', before=['安裝'])]
+
+    def test_words_stay_unless_a_listed_neighbour_shows_the_software_sense(self):
+        tw2 = {**self.WORDS, '先進程序': '先進程式'}
+        self.assertEqual(general_patch(self.GROUPS, self.WORDS, tw2),
+                         {'程序': '程序', '先進程序': '先進程序', '安裝程序': '安裝程式'})
+
+    def test_tw2_entry_is_computed_again_with_the_kept_words(self):
+        # 程序代碼 is not in any tw2g group, but tw2 would still print 程式碼.
+        self.assertEqual(general_patch(self.GROUPS, self.WORDS, {**self.WORDS, '程序代碼': '程式碼'})['程序代碼'],
+                         '程序代碼')
+
+    def test_unstable_result_is_rejected(self):
+        groups = [dict(note='tw2g', locales=['tw2g'], pairs=[['演示文稿', '軟件']])]
+        with self.assertRaisesRegex(ValueError, 'Target context is not stable'):
+            general_patch(groups, self.WORDS, dict(self.WORDS))
+
+    def test_result_that_a_remaining_tw2_entry_would_change_is_rejected(self):
+        # 甲乙丙丁 is stable alone because 乙丙 is matched first. The tw2 entry 甲乙
+        # stays underneath, so 丙丁 would be matched next and changed.
+        words = {'乙丙': '乙丙', '丙丁': '戊己'}
+        groups = [dict(note='tw2g', locales=['tw2g'], pairs=[['子丑', '甲乙丙丁']])]
+        with self.assertRaisesRegex(ValueError, 'General patch is not stable'):
+            general_patch(groups, words, {**words, '甲乙': '庚辛'})
+
 
 class CoverageTests(unittest.TestCase):
     NONE = {route: set() for route in ROUTES}
@@ -301,33 +330,38 @@ class CoverageTests(unittest.TestCase):
         return expand_cases(cases, semantic, gaps, leftovers or self.NONE)
 
     def test_scope_expands_to_one_row_per_route_in_a_fixed_order(self):
-        rows = self.expand('both\t里\t裡\nhk,t\t里\t裏\ntw\t里\t裡')
+        rows = self.expand('both\t里\t裡\nhk,t\t里\t裏\ntw,tw2g\t里\t裡')
         self.assertEqual(rows, [('t', '里', '裏'), ('tw', '里', '裡'), ('hk', '里', '裏'),
-                                ('tw2', '里', '裡'), ('twp', '里', '裡')])
+                                ('tw2', '里', '裡'), ('twp', '里', '裡'), ('tw2g', '里', '裡')])
 
     def test_every_source_needs_every_route_or_a_listed_gap(self):
-        cases = 't,tw,hk,tw2\t里\t裡'
+        cases = 't,tw,hk,tw2,tw2g\t里\t裡'
         with self.assertRaisesRegex(ValueError, 'without an expected value'):
             self.expand(cases)
-        self.assertEqual(len(self.expand(cases, 'twp\t里\t用詞待定')), 4)
+        self.assertEqual(len(self.expand(cases, 'twp\t里\t用詞待定')), 5)
 
     def test_filled_gap_must_be_removed(self):
         with self.assertRaisesRegex(ValueError, 'not gaps'):
-            self.expand('t,tw,hk,both\t里\t裡'.replace('both', 'tw2,twp'), 'twp\t里\t用詞待定')
+            self.expand('t,tw,hk,tw2,twp,tw2g\t里\t裡', 'twp\t里\t用詞待定')
 
     def test_gap_needs_a_reason(self):
         with self.assertRaisesRegex(ValueError, 'needs one route and a reason'):
-            self.expand('t,tw,hk,tw2\t里\t裡', 'twp\t里\t ')
+            self.expand('t,tw,hk,tw2,tw2g\t里\t裡', 'twp\t里\t ')
 
     def test_unknown_route_and_conflicting_values_are_rejected(self):
         with self.assertRaisesRegex(ValueError, 'Unknown route'):
             self.expand('jp\t里\t裡')
         with self.assertRaisesRegex(ValueError, 'Conflicting quality cases'):
-            self.expand('t,tw,hk,tw2,twp\t里\t裡\ntw\t里\t里')
+            self.expand('t,tw,hk,tw2,twp,tw2g\t里\t裡\ntw\t里\t里')
 
     def test_expected_value_cannot_hold_a_simplified_character(self):
         with self.assertRaisesRegex(ValueError, 'Simplified 戏 left in t'):
-            self.expand('t,tw,hk,tw2,twp\t出戏\t出戏', leftovers={route: {'戏'} for route in ROUTES})
+            self.expand('t,tw,hk,tw2,twp,tw2g\t出戏\t出戏', leftovers={route: {'戏'} for route in ROUTES})
+
+    def test_semantic_case_covers_the_vocabulary_routes(self):
+        case = {'source': '程序', 'expected': '程式', 'expected_twp': '程式 twp', 'expected_tw2g': '程序'}
+        rows = self.expand('t,tw,hk\t程序\t程序', semantic=[case])
+        self.assertEqual(rows[3:], [('tw2', '程序', '程式'), ('twp', '程序', '程式 twp'), ('tw2g', '程序', '程序')])
 
     CONSTANTS = dict(STCharacters='戏 戲|发 發|后 後|台 臺', STPhrases='出戏 出戏|皇后 皇后',
                      HKVariants='', TWVariants='')

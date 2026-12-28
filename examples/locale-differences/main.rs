@@ -4,13 +4,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("原文：{text}");
     println!();
 
-    for target in ["t", "tw", "tw2", "twp", "hk", "jp"] {
+    for target in ["t", "tw", "tw2", "tw2g", "twp", "hk", "jp"] {
         let converter = opencc_rust::converter("cn", target)?;
-        println!("cn -> {target:<3} {}", converter.convert(text));
+        println!("cn -> {target:<4} {}", converter.convert(text));
     }
 
     println!();
-    println!("選擇建議：只轉字形用 t；臺灣產品介面多半用 tw2；面向香港使用者可用 hk。");
+    println!(
+        "選擇建議：只轉字形用 t；臺灣產品介面多半用 tw2；法律、醫藥與新聞用 tw2g；面向香港使用者可用 hk。"
+    );
 
     Ok(())
 }

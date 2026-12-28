@@ -45,9 +45,26 @@ fn taiwan_quality_and_idempotence_on_every_route() {
             expected,
             "idempotence {route}: {expected}"
         );
-        if matches!(route, "tw2" | "twp") {
+        if matches!(route, "tw2" | "twp" | "tw2g") {
             assert!(!expected.contains(['賬', '羣']), "{route}: {expected}");
         }
     }
-    assert!(routes.into_keys().eq(["hk", "t", "tw", "tw2", "twp"]));
+    assert!(
+        routes
+            .into_keys()
+            .eq(["hk", "t", "tw", "tw2", "tw2g", "twp"])
+    );
+}
+
+#[test]
+fn software_phrases_are_converted_for_general_documents() {
+    let c = converter("cn", "tw2g").unwrap();
+    let mut count = 0;
+    for line in include_str!("../quality/tw2g-software.tsv").lines() {
+        let (input, expected) = line.split_once('\t').unwrap();
+        assert_eq!(c.convert(input), expected, "{input}");
+        assert_eq!(c.convert(expected), expected, "idempotence: {expected}");
+        count += 1;
+    }
+    assert_eq!(count, 100);
 }

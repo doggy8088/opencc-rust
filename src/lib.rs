@@ -414,6 +414,11 @@ pub mod locale {
             ])
         }
 
+        /// The same words as tw2: both write 軟體 and 程式碼.
+        pub fn tw2g() -> DictGroup {
+            tw2()
+        }
+
         pub fn twp() -> DictGroup {
             DictGroup::from_strings([
                 dict_data::TW_VARIANTS_REV,
@@ -457,6 +462,18 @@ pub mod locale {
             ])
         }
 
+        /// tw2 for general documents: later entries override the tw2 ones.
+        pub fn tw2g() -> DictGroup {
+            DictGroup::from_strings([
+                dict_data::TW_VARIANTS,
+                TW_PHRASES_CUSTOM_EXTRA,
+                dict_data::TW_PHRASES_CUSTOM,
+                dict_data::TW2_TAI,
+                taiwan_quality::TW2,
+                taiwan_quality::TW2G,
+            ])
+        }
+
         pub fn twp() -> DictGroup {
             DictGroup::from_strings([
                 dict_data::TW_VARIANTS,
@@ -478,6 +495,7 @@ pub mod locale {
             ("hk", from::hk()),
             ("tw", from::tw()),
             ("tw2", from::tw2()),
+            ("tw2g", from::tw2g()),
             ("twp", from::twp()),
             ("jp", from::jp()),
         ])
@@ -489,6 +507,7 @@ pub mod locale {
             ("hk", to::hk()),
             ("tw", to::tw()),
             ("tw2", to::tw2()),
+            ("tw2g", to::tw2g()),
             ("twp", to::twp()),
             ("jp", to::jp()),
         ])
@@ -538,6 +557,7 @@ pub mod presets {
                     ("hk", locale::to::hk()),
                     ("tw", locale::to::tw()),
                     ("tw2", locale::to::tw2()),
+                    ("tw2g", locale::to::tw2g()),
                     ("twp", locale::to::twp()),
                     ("jp", locale::to::jp()),
                 ]),
@@ -567,6 +587,7 @@ pub mod presets {
                     ("hk", locale::from::hk()),
                     ("tw", locale::from::tw()),
                     ("tw2", locale::from::tw2()),
+                    ("tw2g", locale::from::tw2g()),
                     ("twp", locale::from::twp()),
                     ("jp", locale::from::jp()),
                 ]),
@@ -722,6 +743,7 @@ mod tests {
         for (locale, data) in [
             ("tw2", crate::taiwan_quality::TW2),
             ("twp", crate::taiwan_quality::TWP),
+            ("tw2g", crate::taiwan_quality::TW2G),
         ] {
             let c = converter("cn", locale).unwrap();
             for line in data.lines() {
@@ -735,7 +757,7 @@ mod tests {
 
     #[test]
     fn le_and_liao_are_stable_in_upstream_phrases_and_after_ming() {
-        for locale in ["tw", "tw2", "twp"] {
+        for locale in ["tw", "tw2", "twp", "tw2g"] {
             let c = converter("cn", locale).unwrap();
             for line in dict_data::ST_PHRASES.lines() {
                 let (source, target) = line.split_once(' ').unwrap();
@@ -761,7 +783,7 @@ mod tests {
 
     #[test]
     fn cn_source_patch_keeps_gan_for_every_target_locale() {
-        for locale in ["tw", "tw2", "twp", "hk"] {
+        for locale in ["tw", "tw2", "twp", "tw2g", "hk"] {
             let c = converter("cn", locale).unwrap();
             for input in ["干擾", "干扰", "政府干預", "政府干预", "被干擾", "輪流干擾"]
             {
