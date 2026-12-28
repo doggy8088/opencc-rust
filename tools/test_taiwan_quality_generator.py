@@ -3,7 +3,7 @@ import copy
 import json
 import unittest
 from pathlib import Path
-from generate_taiwan_quality import (ROUTES, boundary_patch, check_dictionaries, check_spelling, expand_cases,
+from generate_taiwan_quality import (ROUTES, boundary_patch, check_dictionaries, check_quoting, check_spelling, expand_cases,
                                       general_patch, leftover_characters, source_cn_patch,
                                       target_context_patch, validate_target_contexts, validate_rules)
 
@@ -157,6 +157,52 @@ class PolicyValidationTests(unittest.TestCase):
     def test_whole_word_is_never_cut_by_a_wildcard(self):
         self.assertEqual(self.crossing(['*表'], ['表演'], whole=['看表']), {'码表演': '碼表演'})
 
+    # 余 is a surname as well as 餘. Upstream maps the single character to 餘.
+    SURNAME = dict(STCharacters='余 餘|个 個|后 後', STPhrases='余额 餘額|余明 餘明|百万 百萬|所余 所餘',
+                   TWVariants='', HKVariants='', TSCharacters='餘 余|個 个|後 后|額 额|萬 万')
+
+    def surname(self, **group):
+        rules = dict(source_cn_defaults=dict(note='test', characters=['余']),
+                     source_cn_boundaries=[dict(dict(note='test', phrases=[]), **group)])
+        return boundary_patch(rules, self.SURNAME, {})
+
+    def test_default_character_stays_and_upstream_phrases_still_convert(self):
+        self.assertEqual(self.surname(), {'余': '余'})
+        with self.assertRaisesRegex(ValueError, 'default changes nothing'):
+            boundary_patch(dict(source_cn_defaults=dict(note='test', characters=['先'])), self.SURNAME, {})
+
+    def test_phrase_that_only_repeats_the_default_is_rejected(self):
+        self.assertEqual(self.surname(phrases=[['余明', '余明']])['余明'], '余明')
+        with self.assertRaisesRegex(ValueError, 'change nothing'):
+            self.surname(phrases=[['余先', '余先']])
+
+    def test_join_puts_every_head_before_every_tail(self):
+        patch = self.surname(joins=[dict(heads=['0', '百万'], tails=[['余', '餘'], ['余天后', '餘天後']])])
+        self.assertEqual({key: patch[key] for key in ('0余', '百万余', '0余天后', '百万余天后')},
+                         {'0余': '0餘', '百万余': '百萬餘', '0余天后': '0餘天後', '百万余天后': '百萬餘天後'})
+
+    def test_join_skips_right_combinations_until_another_join_breaks_them(self):
+        kept = dict(heads=['一年'], tails=[['余先', '余先']])
+        self.assertEqual(self.surname(joins=[kept]), {'余': '余'})
+        patch = self.surname(joins=[kept, dict(heads=['一年'], tails=[['余', '餘']])])
+        self.assertEqual((patch['一年余'], patch['一年余先']), ('一年餘', '一年余先'))
+
+    def test_conflicting_joins_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Conflicting joined phrases'):
+            self.surname(joins=[dict(heads=['0'], tails=[['余', '餘'], ['余', '余']])])
+
+    def test_join_parts_and_defaults_are_validated(self):
+        for part in ('', ['余', '餘餘'], ['余']):
+            with self.subTest(part=part):
+                rules = copy.deepcopy(self.rules)
+                rules['source_cn_boundaries'].append(dict(note='test', phrases=[], joins=[dict(heads=['0'], tails=[part])]))
+                with self.assertRaisesRegex(ValueError, 'Join part'):
+                    validate_rules(rules)
+        for defaults, message in ((dict(note='', characters=['余']), 'need a note'),
+                                  (dict(note='test', characters=['余先']), 'must be one character')):
+            with self.subTest(defaults=defaults), self.assertRaisesRegex(ValueError, message):
+                validate_rules(dict(self.rules, source_cn_defaults=defaults))
+
     def test_single_character_mapping_needs_a_new_character(self):
         def characters(pairs):
             rules = dict(source_cn_boundaries=[], source_cn_characters=pairs)
@@ -291,6 +337,14 @@ class PolicyValidationTests(unittest.TestCase):
         self.rules['guarded'][0]['allow'].append(['質量', '品質'])
         with self.assertRaisesRegex(ValueError, 'longer context'):
             validate_rules(self.rules)
+
+
+class QuotingTests(unittest.TestCase):
+    def test_entry_that_would_end_a_string_literal_is_rejected(self):
+        check_quoting({'cn': '取余（\t取餘（\n'})
+        for text in ('取余"\t取餘"\n', '取余\\\t取餘\\\n'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'quote or a backslash'):
+                check_quoting({'cn': text})
 
 
 class GeneralDocumentTests(unittest.TestCase):

@@ -36,6 +36,12 @@ def validate_rules(rules):
     validate_source_cn(rules['source_cn'])
     for group in rules.get('source_cn_groups', []):
         validate_source_cn(group)
+    # 余 is a surname as well as 餘. STCharacters picks 餘; these characters stay as they are instead.
+    defaults = rules.get('source_cn_defaults', {'note': 'none', 'characters': []})
+    if not defaults['note'].strip():
+        raise ValueError('Source defaults need a note')
+    if any(len(char) != 1 for char in defaults['characters']):
+        raise ValueError(f"Source default must be one character: {defaults['characters']}")
     validate_boundaries(rules.get('source_cn_boundaries', []))
     validate_target_contexts(rules.get('target_contexts', []))
 
@@ -106,6 +112,11 @@ def validate_boundaries(groups):
             if key in seen:
                 raise ValueError(f'Duplicate boundary phrase: {key}')
             seen.add(key)
+        for join in group.get('joins', []):
+            for part in join['heads'] + join['tails']:
+                pair = [part, part] if isinstance(part, str) else part
+                if len(pair) != 2 or not pair[0] or len(pair[0]) != len(pair[1]):
+                    raise ValueError(f'Join part must convert character by character: {part}')
         for crossing in group.get('crossings', []):
             for head in crossing['heads']:
                 for tail in crossing['tails']:
@@ -228,7 +239,12 @@ def boundary_patch(rules, constants, cn_patch):
              if len(key) != 1 or len(value) != 1 or key in base or key in targets or value in base or value in patch]
     if known:
         raise ValueError(f'Character already has a mapping or its target is not final: {known}')
-    before = index_rules({**base, **cn_patch})
+    defaults = {char: char for char in rules.get('source_cn_defaults', {}).get('characters', [])}
+    useless = [char for char in defaults if base.get(char, char) == char]
+    if useless:
+        raise ValueError(f'Source default changes nothing: {useless}')
+    patch.update(defaults)
+    before = index_rules({**base, **cn_patch, **defaults})
     for group in rules.get('source_cn_boundaries', []):
         for key, value in group['phrases']:
             if cn_patch.get(key, value) != value:
@@ -238,12 +254,14 @@ def boundary_patch(rules, constants, cn_patch):
     crossed = crossing_phrases(rules, index, upstream)
     # 电表示数 is needed only because the crossing 电表 / 表示 would cut it.
     unused = [key for key, value in patch.items() if apply_index(key, before) == value
-              and not any(k != key and k in key for k in {**patch, **crossed})]
+              and key not in defaults
+              and not any(k != key and k in key for k in {**patch, **crossed} if k not in defaults)]
     if unused:
         raise ValueError(f'Boundary phrases change nothing: {unused}')
     for key, value in crossed.items():
         if key not in upstream and key not in cn_patch:
             patch.setdefault(key, value)
+    patch.update(joined_phrases(rules, {**base, **cn_patch, **patch}, {**cn_patch, **patch}))
     # Traditional forms must also survive the crossings (上游行業 against 上游行).
     index = index_rules({**base, **cn_patch, **patch})
     excluded = set(rules.get('source_cn_unstable_targets', []))
@@ -299,6 +317,34 @@ def crossing_phrases(rules, index, upstream):
                     for word in crossing.get('except', []) if crossed else []:
                         phrases[head + word] = apply_index(head, index) + apply_index(word, index)
     return phrases
+
+
+def joined_phrases(rules, words, reviewed):
+    """Put every head before every tail: 0, 百万 and 余, 余里 give 0余, 0余里, 百万余, 百万余里.
+
+    A part is a word that converts as usual, or a [source, target] pair. Combinations
+    that already come out right are left out. An added one can break another, as
+    一年余 does 一年余先生, so this repeats until every combination is right.
+    """
+    index = index_rules(words)
+    pair = lambda part: (part, apply_index(part, index)) if isinstance(part, str) else tuple(part)
+    wanted = {}
+    for group in rules.get('source_cn_boundaries', []):
+        for join in group.get('joins', []):
+            for head, head_target in map(pair, join['heads']):
+                for tail, tail_target in map(pair, join['tails']):
+                    key, value = head + tail, head_target + tail_target
+                    if wanted.get(key, value) != value or reviewed.get(key, value) != value:
+                        raise ValueError(f'Conflicting joined phrases for {key}: {wanted.get(key, reviewed.get(key))} / {value}')
+                    wanted[key] = value
+    phrases = {}
+    while True:
+        index = index_rules({**words, **phrases})
+        wrong = {key: value for key, value in wanted.items()
+                 if key not in phrases and apply_index(key, index) != value}
+        if not wrong:
+            return phrases
+        phrases.update(wrong)
 
 
 def select_contexts(groups, locale):
@@ -473,6 +519,13 @@ def check_spelling(patches, variants):
              for key, value in entries(patch) if variants.intersection(value)]
     if wrong:
         raise ValueError(f'Targets use characters that Taiwan does not: {wrong}')
+
+
+def check_quoting(patches):
+    """The ports embed these texts in string literals, and C# cannot hold a bare quote."""
+    wrong = [line for patch in patches.values() for line in patch.split('\n') if '"' in line or '\\' in line]
+    if wrong:
+        raise ValueError(f'Entries cannot hold a quote or a backslash: {wrong}')
 
 
 def check_dictionaries(dictionaries, leftovers):
@@ -677,6 +730,7 @@ def main():
             dictionaries.append(('tw2g', ('tw2g',), {**final, **overlay}))
             general = '\n'.join(k + '\t' + v for k, v in sorted(overlay.items())) + '\n'
     patches['tw2g'] = general
+    check_quoting(patches)
 
     unused = [''.join(words) for group in rules.get('target_contexts', [])
               for words, _ in target_context_entries(group)
