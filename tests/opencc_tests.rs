@@ -291,6 +291,8 @@ fn built_in_converter_converts_tw2_technical_phrases_to_cn() {
         ("檔案描述子和函式呼叫", "文件描述符和函数调用"),
         ("算繪管線和記憶體配置", "渲染管线和内存分配"),
         ("網路堆疊和網路介面卡", "网络栈和网络适配器"),
+        ("LLM 模型", "LLM 模型"),
+        ("單體應用", "单体应用"),
     ];
 
     for (source, expected) in cases {
