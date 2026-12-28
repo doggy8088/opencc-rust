@@ -3,7 +3,7 @@ import copy
 import json
 import unittest
 from pathlib import Path
-from generate_taiwan_quality import (ROUTES, boundary_patch, check_dictionaries, expand_cases,
+from generate_taiwan_quality import (ROUTES, boundary_patch, check_dictionaries, check_spelling, expand_cases,
                                       leftover_characters, source_cn_patch,
                                       target_context_patch, validate_target_contexts, validate_rules)
 
@@ -342,6 +342,12 @@ class CoverageTests(unittest.TestCase):
         check_dictionaries([('cn', ROUTES, {'出戏': '出戲', '皇后': '皇后'})], leftovers)
         with self.assertRaisesRegex(ValueError, 'Simplified characters in cn'):
             check_dictionaries([('cn', ROUTES, {'出戏': '出戏'})], leftovers)
+
+    def test_targets_must_use_taiwan_spelling(self):
+        check = check_spelling
+        check({'cn': '审核\t審覈\n', 'tw2': '通過審覈\t通過審核\n'}, {'覈': '核', '台': '台'})
+        with self.assertRaisesRegex(ValueError, 'tw2: 通過審覈 -> 通過審覈'):
+            check({'tw2': '通過審覈\t通過審覈\n'}, {'覈': '核'})
 
 
 if __name__ == '__main__':

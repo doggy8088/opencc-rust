@@ -423,6 +423,15 @@ def leftover_characters(constants):
     return leftovers
 
 
+def check_spelling(patches, variants):
+    """The Taiwan locales must not print a character that TWVariants replaces (審覈, 羣)."""
+    variants = {key for key, value in variants.items() if value != key}
+    wrong = [f'{locale}: {key} -> {value}' for locale, patch in patches.items() if locale != 'cn'
+             for key, value in entries(patch) if variants.intersection(value)]
+    if wrong:
+        raise ValueError(f'Targets use characters that Taiwan does not: {wrong}')
+
+
 def check_dictionaries(dictionaries, leftovers):
     """No entry on a route to Traditional text may print a Simplified character.
 
@@ -549,6 +558,9 @@ def main():
 
     source = (ROOT / 'OpenCC/src/OpenCC/Internal/DictData.cs').read_text(encoding='utf-8-sig')
     constants = dict(re.findall(r'public const string (\w+) = """(.*?)""";', source, re.S))
+    # The words above use the t spelling (審覈); what they print must not.
+    spelling_tw = dict(entries(constants['TWVariants']))
+    phrases = {key: replace(value, spelling_tw) for key, value in phrases.items()}
     # Include every implementation's existing custom additions in the audit.
     additions = (ROOT / 'opencc-py/src/opencc_py/locale_data.py').read_text()
     additions = re.search(r'TW_PHRASES_CUSTOM_ADDITIONS = """(.*?)"""', additions, re.S)[1]
@@ -631,6 +643,7 @@ def main():
 
     quality = ROOT / 'opencc-rust/quality'
     leftovers = leftover_characters(constants)
+    check_spelling(patches, spelling_tw)
     check_dictionaries(dictionaries, leftovers)
     rows = expand_cases((quality / 'cases.tsv').read_text(),
                         json.loads((quality / 'semantic-cases.json').read_text()),
