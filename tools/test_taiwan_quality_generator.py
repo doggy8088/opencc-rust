@@ -3,9 +3,11 @@ import copy
 import json
 import unittest
 from pathlib import Path
-from generate_taiwan_quality import (ROUTES, boundary_patch, check_dictionaries, check_quoting, check_spelling, expand_cases,
-                                      general_patch, leftover_characters, source_cn_patch,
-                                      target_context_patch, validate_target_contexts, validate_rules)
+from generate_taiwan_quality import (ROUTES, boundary_patch, check_dictionaries, check_quoting,
+                                      check_spelling, check_tw_spelling, expand_cases, general_patch,
+                                      leftover_characters, source_cn_patch, target_context_patch,
+                                      tw_spelling, validate_rules, validate_target_contexts,
+                                      validate_tw_spelling)
 
 
 class PolicyValidationTests(unittest.TestCase):
@@ -375,6 +377,47 @@ class GeneralDocumentTests(unittest.TestCase):
         groups = [dict(note='tw2g', locales=['tw2g'], pairs=[['子丑', '甲乙丙丁']])]
         with self.assertRaisesRegex(ValueError, 'General patch is not stable'):
             general_patch(groups, words, {**words, '甲乙': '庚辛'})
+
+
+class TaiwanSpellingTests(unittest.TestCase):
+    """tw_spelling writes 污, 濕 and 發布 on every Taiwan route."""
+    CONFIG = {'note': 'Taiwan', 'characters': [['溼', '濕'], ['污', '污']], 'words': [['發佈', '發布']],
+              'keep': ['出發佈置']}
+
+    def test_kept_words_are_identity_entries(self):
+        validate_tw_spelling(self.CONFIG)
+        self.assertEqual(tw_spelling({'tw_spelling': self.CONFIG}),
+                         {'溼': '濕', '污': '污', '發佈': '發布', '出發佈置': '出發佈置'})
+        self.assertEqual(tw_spelling({}), {})
+
+    def test_invalid_entries_are_rejected(self):
+        for change, message in ((dict(note=' '), 'need a note'),
+                                (dict(words=[['發佈', '發布'], ['發佈', '發布']]), 'listed twice'),
+                                (dict(words=[['發佈', '發佈']]), 'not a respelling'),
+                                (dict(words=[['發佈', '發布了']]), 'not a respelling'),
+                                (dict(characters=[['發佈', '發布']], words=[]), 'not a respelling'),
+                                (dict(keep=['佈置']), 'changes nothing'),
+                                (dict(twp_rev=[['布林', '布林']]), 'before 布林'),
+                                (dict(to_cn=[['螢光', '螢光']]), 'Mainland spelling')):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                validate_tw_spelling({**self.CONFIG, **change})
+
+    def test_kept_word_can_end_with_the_start_of_the_next_change(self):
+        # 遍佈|施工: without 遍佈, 佈施 would take the first character of 施工.
+        validate_tw_spelling({**self.CONFIG, 'words': [['佈施', '布施'], ['發佈', '發布']], 'keep': ['遍佈']})
+
+    def test_targets_that_print_the_old_spelling_are_rejected(self):
+        common = tw_spelling({'tw_spelling': self.CONFIG})
+        check_tw_spelling([('tw2', ('tw2',), {'發佈會': '發布會', '出發佈置': '出發佈置'}),
+                           ('cn', ROUTES, {'发布': '發佈'})], common)
+        for target in ('發佈會', '潮溼'):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, 'Taiwan rarely does'):
+                check_tw_spelling([('tw2', ('tw2',), {'甲乙': target})], common)
+
+    def test_word_that_keeps_its_sense_still_gets_the_spelling(self):
+        words = {'發佈': '發布', '聲明': '宣告'}
+        groups = [dict(note='tw2g', locales=['tw2g'], keep=['發佈聲明'])]
+        self.assertEqual(general_patch(groups, words, dict(words), {'發佈': '發布'})['發佈聲明'], '發布聲明')
 
 
 class CoverageTests(unittest.TestCase):

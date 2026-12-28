@@ -44,6 +44,46 @@ def validate_rules(rules):
         raise ValueError(f"Source default must be one character: {defaults['characters']}")
     validate_boundaries(rules.get('source_cn_boundaries', []))
     validate_target_contexts(rules.get('target_contexts', []))
+    validate_tw_spelling(rules.get('tw_spelling'))
+
+
+def validate_tw_spelling(config):
+    """Each entry needs one target, and each kept word must stop a change.
+
+    A kept word either holds a word that would change (出發佈置) or ends with the
+    start of one, so that the next word is not cut (龍巖|茶葉, 遍佈|施工).
+    """
+    if config is None:
+        return
+    if not config['note'].strip():
+        raise ValueError('Taiwan spellings need a note')
+    pairs = config['characters'] + config['words'] + [[word, word] for word in config['keep']]
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError('Taiwan spelling is listed twice')
+    wrong = [key for key, value in config['characters'] if len(key) != 1 or len(value) != 1]
+    wrong += [key for key, value in config['words'] if len(key) < 2 or key == value or len(key) != len(value)]
+    if wrong:
+        raise ValueError(f'Taiwan spelling is not a respelling: {wrong}')
+    changing = dict(config['characters'] + config['words'])
+    starts = {key[:size] for key in changing for size in range(1, len(key))}
+    idle = [word for word in config['keep'] if replace(word, changing) == word
+            and not any(word[at:] in starts for at in range(1, len(word)))]
+    if idle:
+        raise ValueError(f'Kept Taiwan spelling changes nothing: {idle}')
+    # 宣布|林口 must not become 宣布爾口 on the way back from twp.
+    if any(key.find('布林') < 1 or value not in (key, key.replace('布林', '布爾'))
+           for key, value in config.get('twp_rev', [])):
+        raise ValueError(f"Reverse entry needs a word before 布林: {config['twp_rev']}")
+    if any(len(key) != len(value) or key == value for key, value in config.get('to_cn', [])):
+        raise ValueError(f"Mainland spelling is not a respelling: {config['to_cn']}")
+
+
+def tw_spelling(rules):
+    """The spellings Taiwan uses most where TWVariants or the t standard picks another one."""
+    config = rules.get('tw_spelling')
+    if config is None:
+        return {}
+    return dict(config['characters'] + config['words'] + [[word, word] for word in config['keep']])
 
 
 # Marks a whitelist entry: the group's word becomes its "to", the neighbour converts as usual.
@@ -458,15 +498,16 @@ def target_context_patch(groups, canonical, variants, locale, reviewed):
     return patch
 
 
-def general_patch(groups, words, tw2):
+def general_patch(groups, words, tw2, common=()):
     """tw2g for general documents: the entries to load on top of the complete tw2 dictionary.
 
     Words such as 程序 and 對象 stay as they are unless a listed neighbour makes the
     software sense clear. The tw2 boundary phrases are computed again with those
     words, because 先進|程序 must not print 先進程式 here. `words` is tw2 without its
     target contexts, and `tw2` is the dictionary that is loaded underneath.
+    `common` lists the words whose spelling changes even when their sense is kept.
     """
-    spelling = {key: value for key, value in words.items() if len(key) == 1}
+    spelling = {key: value for key, value in words.items() if len(key) == 1 or key in common}
     wanted = {**words, **target_context_patch(groups, words, spelling, 'tw2g', {})}
     index = index_rules(wanted)
     patch = {key: value for key, value in wanted.items() if tw2.get(key) != value}
@@ -496,7 +537,7 @@ ROUTES = ('t', 'tw', 'hk', 'tw2', 'twp', 'tw2g')
 UPSTREAM_SLIPS = set('戏马剧丝荚软焕')
 
 
-def leftover_characters(constants):
+def leftover_characters(constants, common=()):
     """Per route, the Simplified characters that correct output never contains."""
     changed = {key for key, value in entries(constants['STCharacters'])
                if value.split(' ')[0] != key}
@@ -507,7 +548,7 @@ def leftover_characters(constants):
                for name in ('TWVariants', 'HKVariants')}
     leftovers = {route: changed - shared for route in ROUTES}
     for route in ('tw', 'tw2', 'twp', 'tw2g'):
-        leftovers[route] -= spelled['TWVariants']
+        leftovers[route] -= spelled['TWVariants'] | set(''.join(common))
     leftovers['hk'] -= spelled['HKVariants']
     return leftovers
 
@@ -519,6 +560,15 @@ def check_spelling(patches, variants):
              for key, value in entries(patch) if variants.intersection(value)]
     if wrong:
         raise ValueError(f'Targets use characters that Taiwan does not: {wrong}')
+
+
+def check_tw_spelling(dictionaries, common):
+    """No entry of a Taiwan locale may print a spelling that tw_spelling replaces (污染 -> 汙染)."""
+    index = index_rules(common)
+    wrong = [f'{name}: {key} -> {value}' for name, routes, dictionary in dictionaries if name in routes
+             for key, value in dictionary.items() if apply_index(value, index) != value]
+    if wrong:
+        raise ValueError(f'Targets use a spelling that Taiwan rarely does: {wrong}')
 
 
 def check_quoting(patches):
@@ -656,8 +706,15 @@ def main():
     source = (ROOT / 'OpenCC/src/OpenCC/Internal/DictData.cs').read_text(encoding='utf-8-sig')
     constants = dict(re.findall(r'public const string (\w+) = """(.*?)""";', source, re.S))
     # The words above use the t spelling (審覈); what they print must not.
-    spelling_tw = dict(entries(constants['TWVariants']))
-    phrases = {key: replace(value, spelling_tw) for key, value in phrases.items()}
+    common = tw_spelling(rules)
+    # Taiwan spellings on the way back: 宣布林口 is not 布林, and the mainland writes 荧光, not 萤光.
+    twp_rev = dict(rules.get('tw_spelling', {}).get('twp_rev', []))
+    to_cn = dict(rules.get('tw_spelling', {}).get('to_cn', []))
+    spelling_tw = {**dict(entries(constants['TWVariants'])), **common}
+    clash = [key for key, value in common.items() if phrases.get(key, value) != value]
+    if clash:
+        raise ValueError(f'Conflicting Taiwan spellings: {clash}')
+    phrases = {key: replace(value, spelling_tw) for key, value in {**phrases, **common}.items()}
     # Include every implementation's existing custom additions in the audit.
     additions = (ROOT / 'opencc-py/src/opencc_py/locale_data.py').read_text()
     additions = re.search(r'TW_PHRASES_CUSTOM_ADDITIONS = """(.*?)"""', additions, re.S)[1]
@@ -668,7 +725,8 @@ def main():
                 raise ValueError(f'Conflicting source patches for {key}: {cn_patch[key]} / {value}')
             cn_patch[key] = value
     cn_patch.update(boundary_patch(rules, constants, cn_patch))
-    patches = {'cn': '\n'.join(k + '\t' + v for k, v in sorted(cn_patch.items())) + '\n'}
+    patches = {name: '\n'.join(k + '\t' + v for k, v in sorted(patch.items())) + '\n'
+               for name, patch in {'cn': cn_patch, 'tw': common, 'twp_rev': twp_rev, 'to_cn': to_cn}.items()}
     audit = {}
     disabled = {}
     dictionaries = [('cn', ROUTES, {**dict(entries(constants['STCharacters'])),
@@ -682,6 +740,7 @@ def main():
     }.items():
         dictionaries.append((f'{source} source', ROUTES,
                              dict(e for name in names for e in entries(constants[name]))))
+    dictionaries.append(('tw', ('tw',), spelling_tw))
     used_contexts = set()
     for locale, names in {
         'tw2': ['TWVariants', 'TWPhrasesCustom', 'TW2Tai'],
@@ -713,7 +772,7 @@ def main():
         # Newly composed phrases must also convert their other words (e.g.
         # 軟件項目 -> 軟體專案), without recursively converting base targets.
         canonical = {**base, **patch, **phrases}
-        spelling = {k: v for k, v in canonical.items() if len(k) == 1}
+        spelling = {k: v for k, v in canonical.items() if len(k) == 1 or k in common}
         contexts = target_context_patch(rules.get('target_contexts', []), canonical, spelling,
                                         locale, phrases)
         canonical.update(contexts)
@@ -725,7 +784,7 @@ def main():
         dictionaries.append((locale, (locale,), final))
         patches[locale] = '\n'.join(k + '\t' + v for k, v in sorted(patch.items())) + '\n'
         if locale == 'tw2':
-            overlay = general_patch(rules.get('target_contexts', []), words, final)
+            overlay = general_patch(rules.get('target_contexts', []), words, final, common)
             used_contexts.update(overlay)
             dictionaries.append(('tw2g', ('tw2g',), {**final, **overlay}))
             general = '\n'.join(k + '\t' + v for k, v in sorted(overlay.items())) + '\n'
@@ -748,8 +807,10 @@ def main():
             destination.write_text(text)
 
     quality = ROOT / 'opencc-rust/quality'
-    leftovers = leftover_characters(constants)
-    check_spelling(patches, spelling_tw)
+    leftovers = leftover_characters(constants, common.values())
+    # check_tw_spelling below covers the common characters, because it knows the kept words (舞孃).
+    check_spelling(patches, {key: value for key, value in spelling_tw.items() if key not in common})
+    check_tw_spelling(dictionaries, common)
     check_dictionaries(dictionaries, leftovers)
     rows = expand_cases((quality / 'cases.tsv').read_text(),
                         json.loads((quality / 'semantic-cases.json').read_text()),
@@ -764,9 +825,10 @@ def main():
     header = '// Generated by opencc-rust/tools/generate_taiwan_quality.py; edit opencc-rust/quality/taiwan-rules.json.\n'
     write('opencc-rust/src/taiwan_quality.rs', header + '\n'.join(f'pub const {loc.upper()}: &str = r####"{value}"####;\n' for loc, value in patches.items()))
     write('opencc-py/src/opencc_py/taiwan_quality.py', '# Generated from opencc-rust/quality/taiwan-rules.json.\n' + '\n'.join(f'{loc.upper()} = """{value}"""\n' for loc, value in patches.items()))
-    write('opencc-swift/Sources/OpenCCSwift/TaiwanQuality.swift', header + 'enum TaiwanQuality {\n' + '\n'.join(f'    static let {loc} = """\n{value}"""\n' for loc, value in patches.items()) + '}\n')
+    camel = lambda name: re.sub(r'_(.)', lambda match: match[1].upper(), name)
+    write('opencc-swift/Sources/OpenCCSwift/TaiwanQuality.swift', header + 'enum TaiwanQuality {\n' + '\n'.join(f'    static let {camel(loc)} = """\n{value}"""\n' for loc, value in patches.items()) + '}\n')
     write('OpenCC/src/OpenCC/Internal/TaiwanQuality.cs', header + 'namespace OpenCC.Internal;\n\ninternal static class TaiwanQuality\n{\n' + '\n'.join(f'    internal const string {loc.upper()} = @"{value}";\n' for loc, value in patches.items()) + '}')
-    write('opencc-js/src/custom/TaiwanQuality.js', header + '\n'.join(f'export const {loc} = {json.dumps(list(entries(value)), ensure_ascii=False)};\n' for loc, value in patches.items()))
+    write('opencc-js/src/custom/TaiwanQuality.js', header + '\n'.join(f'export const {camel(loc)} = {json.dumps(list(entries(value)), ensure_ascii=False)};\n' for loc, value in patches.items()))
     write('opencc-rust/quality/compound-repairs.json', json.dumps(audit, ensure_ascii=False, indent=2) + '\n')
     write('opencc-rust/quality/disabled-upstream.json', json.dumps(disabled, ensure_ascii=False, indent=2) + '\n')
 

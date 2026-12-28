@@ -424,6 +424,7 @@ pub mod locale {
                 dict_data::TW_VARIANTS_REV,
                 dict_data::TW_VARIANTS_REV_PHRASES,
                 dict_data::TW_PHRASES_REV,
+                taiwan_quality::TWP_REV,
             ])
         }
 
@@ -441,7 +442,11 @@ pub mod locale {
         use crate::taiwan_quality;
 
         pub fn cn() -> DictGroup {
-            DictGroup::from_strings([dict_data::TS_CHARACTERS, dict_data::TS_PHRASES])
+            DictGroup::from_strings([
+                dict_data::TS_CHARACTERS,
+                dict_data::TS_PHRASES,
+                taiwan_quality::TO_CN,
+            ])
         }
 
         pub fn hk() -> DictGroup {
@@ -449,7 +454,7 @@ pub mod locale {
         }
 
         pub fn tw() -> DictGroup {
-            DictGroup::from_strings([dict_data::TW_VARIANTS])
+            DictGroup::from_strings([dict_data::TW_VARIANTS, taiwan_quality::TW])
         }
 
         pub fn tw2() -> DictGroup {
