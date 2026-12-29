@@ -144,7 +144,7 @@ def validate_boundaries(groups):
     for group in groups:
         if not group['note'].strip():
             raise ValueError('Boundary group needs a note')
-        for key, value in group['phrases']:
+        for key, value in group['phrases'] + group.get('units', []):
             if len(key) < 2:
                 raise ValueError(f'Boundary phrase needs context: {key}')
             if len(key) != len(value):
@@ -285,16 +285,25 @@ def boundary_patch(rules, constants, cn_patch):
         raise ValueError(f'Source default changes nothing: {useless}')
     patch.update(defaults)
     before = index_rules({**base, **cn_patch, **defaults})
+    units = {}
     for group in rules.get('source_cn_boundaries', []):
         for key, value in group['phrases']:
             if cn_patch.get(key, value) != value:
                 raise ValueError(f'Conflicting source patches for {key}: {cn_patch[key]} / {value}')
             patch[key] = value
+        # A unit converts the same without its entry, but must be taken whole before the next
+        # word starts: 小涂 keeps 涂上 (塗上) out of 小涂上班. So it is never reported as unused.
+        units.update(group.get('units', []))
+    index = index_rules({**base, **cn_patch, **patch})
+    changed = [key for key, value in units.items() if apply_index(key, index) != value]
+    if changed:
+        raise ValueError(f'Unit must already convert this way, use a phrase instead: {changed}')
+    patch.update(units)
     index = index_rules({**base, **cn_patch, **patch})
     crossed = crossing_phrases(rules, index, upstream)
     # 电表示数 is needed only because the crossing 电表 / 表示 would cut it.
     unused = [key for key, value in patch.items() if apply_index(key, before) == value
-              and key not in defaults
+              and key not in defaults and key not in units
               and not any(k != key and k in key for k in {**patch, **crossed} if k not in defaults)]
     if unused:
         raise ValueError(f'Boundary phrases change nothing: {unused}')

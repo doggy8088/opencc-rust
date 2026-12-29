@@ -178,6 +178,17 @@ class PolicyValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'change nothing'):
             self.surname(phrases=[['余先', '余先']])
 
+    def test_unit_is_taken_whole_before_the_next_word_starts(self):
+        # 余额 is an upstream word, so 小余额头 needs 小余 as a unit; a phrase entry would be reported as unused.
+        with self.assertRaisesRegex(ValueError, 'change nothing'):
+            self.surname(phrases=[['小余', '小余']])
+        patch = self.surname(units=[['小余', '小余']])
+        self.assertEqual(patch['小余'], '小余')
+
+    def test_unit_that_changes_the_result_must_be_a_phrase(self):
+        with self.assertRaisesRegex(ValueError, 'use a phrase instead'):
+            self.surname(units=[['小余', '小餘']])
+
     def test_join_puts_every_head_before_every_tail(self):
         patch = self.surname(joins=[dict(heads=['0', '百万'], tails=[['余', '餘'], ['余天后', '餘天後']])])
         self.assertEqual({key: patch[key] for key in ('0余', '百万余', '0余天后', '百万余天后')},
